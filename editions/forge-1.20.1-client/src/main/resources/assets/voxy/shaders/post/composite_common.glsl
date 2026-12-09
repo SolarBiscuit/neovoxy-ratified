@@ -34,9 +34,13 @@ layout(location = 20) uniform int waterHandoff;
 layout(location = 21) uniform int reprojected;
 //Land and leaves in the band cross-fade from vanilla to the LOD where both show the same surface (option lodLandBlend)
 layout(location = 22) uniform int landBlend;
+//1.46.0: 1 when the fog is vanilla's own (required, or closed in by another mod): the LODs fog at their true distance,
+// exactly like the vanilla terrain next to them. 0: NeoVoxy's optional fog, at twice the distance (the look it is tuned on)
+layout(location = 23) uniform int exactFog;
 
 #import <voxy:util/depthutils.glsl>
 #import <voxy:util/fog.glsl>
+#import <voxy:util/band.glsl>
 
 float windowToNdcDepth(float depth) {
     return clipZeroToOne != 0 ? depth : depth * 2.0f - 1.0f;
@@ -79,6 +83,12 @@ bool mapToImage(vec2 screenUv, out vec2 imageUv, out ivec2 lodTexel) {
 
 bool lodDepthEmpty(float depth) {
     return depth == 0.0f || depth == 1.0f;
+}
+
+//1.46.0: a LOD texel has colour when it has coverage or adds light. The colour is premultiplied, and water shaded by an
+// extension (dual-source blending) can add a reflection over nothing (rgb > 0 at alpha 0), so alpha alone is not enough
+bool lodHasColour(vec4 colour) {
+    return colour.a > 0.0f || max(colour.r, max(colour.g, colour.b)) > 0.0f;
 }
 
 //Translucent mask at the texel or any of its 8 neighbours: a stale or rotated image can put the mask edge a texel off
@@ -128,30 +138,34 @@ float lodWindowDepth(vec3 point, float extraBlocks) {
 //@VOXY_EXT_FOG
 #endif
 
-//Legacy fog distance (same reconstruction as blit_texture_depth_cutout.frag, which the fog look is tuned on)
-vec3 applyLodFog(vec3 rgb, ivec2 texel, float lodDepth) {
+//LOD fog on premultiplied colour (1.46.0: the composites no longer un-premultiply, see lod_composite.frag), at the
+// camera-relative LOD point. Vanilla's own fog (exactFog) uses the true distance; NeoVoxy's optional fog keeps the
+// legacy distance, which on 1.20.1 is exactly twice the true one (window depth read as zero-to-one NDC), so its look
+// does not change and the second unprojection is gone
+vec3 applyLodFog(vec3 rgb, float alpha, vec3 point) {
     float builtIn = 1.0;
 #ifdef VOXY_EXT_FOG
-    //API 4: extension fog first, on the exact LOD point; it scales the optional built-in fog below
+    //API 4: extension fog first, on the straight colour; it scales the optional built-in fog below
     {
-        vec3 extPoint = imagePointAt(texel, lodDepth);
-        voxyExt_fog(rgb, extPoint, length(extPoint), builtIn);
+        vec3 straight = rgb / max(alpha, 1e-4);
+        voxyExt_fog(straight, point, length(point), builtIn);
+        rgb = straight * alpha;
     }
 #endif
     float intensity = linearFog != 0 ? fogIntensity : fogIntensity * clamp(builtIn, 0.0, 1.0);
     if (intensity <= 0.0) {
         return rgb;
     }
-    vec2 texelUv = (vec2(texel) + 0.5f) / vec2(textureSize(lodDepthTex, 0));
-    vec4 fogView = invImageMvp * vec4(SCREEN2NDC(vec3(texelUv, lodDepth)), 1.0f);
-    vec3 fogPoint = fogView.xyz / fogView.w + imageToCurrent;
-    float dist = getFragDistance(fogShape, fogPoint.xyz);
+    float dist = getFragDistance(fogShape, point);
+    if (exactFog == 0) {
+        dist *= 2.0;
+    }
     float linearAmount = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 0.0001), 0.0, 1.0);
     float fogLerp = linearFog != 0 ? linearAmount : smoothstep(0.0, 1.0, linearAmount);
     if (fogDensity > 0.0) {
         fogLerp = (exp(fogDensity * fogLerp) - 1.0) / (exp(fogDensity) - 1.0);
     }
-    return mix(rgb, fogColour.rgb, clamp(fogLerp * intensity, 0.0, 1.0));
+    return mix(rgb, fogColour.rgb * alpha, clamp(fogLerp * intensity, 0.0, 1.0));
 }
 
 //Depth-aware upscale: bilinear over the 2x2 LOD texels around the sample, but only texels on the same surface as the
@@ -167,7 +181,8 @@ vec4 sampleLodColour(vec2 imageUv, float lodDistance, bool requireMask, inout ve
     // nothing (a scalar alpha) averaged and then un-premultiplied gave pale water along the hand-over on refresh-rate
     // frames (the overscanned image is always resampled there)
     ivec2 nearestTexel = clamp(ivec2(floor(texelPos + 0.5f)), ivec2(0), lodSize - 1);
-    float nearestAlpha = texelFetch(colourTex, nearestTexel, 0).a;
+    vec4 nearestColour = texelFetch(colourTex, nearestTexel, 0);
+    float nearestAlpha = lodHasColour(nearestColour) ? nearestColour.a : -1.0f;
     vec4 accum = vec4(0.0f);
     vec3 pointAccum = vec3(0.0f);
     float weightSum = 0.0f;
@@ -179,8 +194,8 @@ vec4 sampleLodColour(vec2 imageUv, float lodDistance, bool requireMask, inout ve
         float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
         if (lodDepthEmpty(tapDepth)) continue;
         vec4 tapColour = texelFetch(colourTex, texel, 0);
-        if (tapColour.a <= 0.0f) continue;
-        if (nearestAlpha > 0.0f && abs(tapColour.a - nearestAlpha) > 0.2f) continue;
+        if (!lodHasColour(tapColour)) continue;
+        if (nearestAlpha >= 0.0f && abs(tapColour.a - nearestAlpha) > 0.2f) continue;
         if (requireMask && texelFetch(translucentMask, texel, 0).r < 0.5f) continue;
         vec3 tapPoint = imagePointAt(texel, tapDepth);
         float tapDistance = length(tapPoint);

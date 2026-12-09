@@ -63,6 +63,10 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
     private boolean waterBlendPending;
     private Viewport<?> waterBlendViewport;
     private int waterBlendTarget, waterBlendWidth, waterBlendHeight;
+    //1.46.0: the frame before vanilla translucents (after the composite), what lies under the vanilla water for the water
+    // blend (lod_water_blend.frag composites LOD water over nothing onto it instead of onto the vanilla water)
+    private GlTexture underWaterCopy;
+    private final GlFramebuffer underWaterCopyFb = new GlFramebuffer();
     private final int linearColourSampler = org.lwjgl.opengl.GL45C.glCreateSamplers();
     private final Matrix4f scratchMatrix = new Matrix4f();
     private static final long MATRIX_SCRATCH = org.lwjgl.system.MemoryUtil.nmemAlloc(4 * 4 * 4);
@@ -85,6 +89,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             }
             this.fbSSAO.free();
             this.vanillaDepthCopyFb.free();
+            this.underWaterCopyFb.free();
             this.maskFb.free();
             org.lwjgl.opengl.GL33C.glDeleteSamplers(this.linearColourSampler);
             super.free0();
@@ -98,7 +103,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         if (this.colourTex == null || this.colourTex.getHeight() != viewport.height || this.colourTex.getWidth() != viewport.width) {
             if (this.colourTex != null) {
                 this.colourTex.free();
-                this.colourSSAOTex.free();
+                if (this.colourSSAOTex != null) this.colourSSAOTex.free();
+                this.colourSSAOTex = null;
                 this.translucentMask.free();
             }
             this.fb.resize(viewport.width, viewport.height);
@@ -107,16 +113,17 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glClearNamedFramebufferfv(this.maskFb.id, GL_COLOR, 0, CLEAR_COLOUR);
 
             this.colourTex = new GlTexture().store(GL_RGBA8, 1, viewport.width, viewport.height);
-            this.colourSSAOTex = new GlTexture().store(GL_RGBA8, 1, viewport.width, viewport.height);
-
             this.fb.framebuffer.bind(GL_COLOR_ATTACHMENT0, this.colourTex).verify();
-            this.fbSSAO.bind(this.fb.getDepthAttachmentType(), this.fb.getDepthTex()).bind(GL_COLOR_ATTACHMENT0, this.colourSSAOTex).verify();
-
-
             glTextureParameterf(this.colourTex.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTextureParameterf(this.colourTex.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+            //1.46.0: the SSAO target only exists with SSAO on (a full-screen RGBA8 nothing read before)
+            if (this.ssao != null) {
+                this.colourSSAOTex = new GlTexture().store(GL_RGBA8, 1, viewport.width, viewport.height);
+                this.fbSSAO.bind(this.fb.getDepthAttachmentType(), this.fb.getDepthTex()).bind(GL_COLOR_ATTACHMENT0, this.colourSSAOTex).verify();
+                glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTextureParameterf(this.colourSSAOTex.id, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            }
             glTextureParameterf(this.fb.getDepthTex().id, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
         }
 
@@ -185,8 +192,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         }
     }
 
-    /** Fog uniforms (locations 4-9) for the bound composite shader. */
-    private void applyFogUniforms() {
+    /** Fog uniforms (locations 4-9, and 23 where the shader kept it) for the bound composite shader. */
+    private void applyFogUniforms(FullscreenBlit blit) {
         var vrs = IGetVoxyRenderSystem.getNullable();
         float fogStart = vrs != null ? vrs.getCapturedFogStart() : RenderSystem.getShaderFogStart();
         float fogEnd   = vrs != null ? vrs.getCapturedFogEnd()   : RenderSystem.getShaderFogEnd();
@@ -213,6 +220,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glUniform1f(7, exact ? 1.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogIntensity)));
             glUniform1f(8, exact ? 0.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogDensity)));
             glUniform1i(9, requiredFog ? 1 : 0);
+            //1.46.0: vanilla's own fog (required or closed in) at the LODs' true distance, as on the vanilla terrain
+            if (blit.hasUniform(23)) glUniform1i(23, exact ? 1 : 0);
         } else {
             glUniform2f(4, 0, 0);
             glUniform4f(5, 0, 0, 0, 0);
@@ -220,6 +229,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glUniform1f(7, 0);
             glUniform1f(8, 0);
             glUniform1i(9, 0);
+            if (blit.hasUniform(23)) glUniform1i(23, 0);
         }
     }
 
@@ -233,7 +243,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             return;
         }
         this.finalBlit.bind();
-        this.applyFogUniforms();
+        this.applyFogUniforms(this.finalBlit);
         applyExtensionFog(this.finalBlit);
 
         glBindTextureUnit(3, this.ssao == null ? this.colourTex.id : this.colourSSAOTex.id);
@@ -285,14 +295,14 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         org.lwjgl.opengl.GL11C.glViewport(0, 0, srcWidth, srcHeight);
 
         //1: vanilla depth -> R32F copy (the composite writes the vanilla depth buffer, so it cannot sample it directly)
-        int vanillaDepth = org.lwjgl.opengl.GL45C.glGetNamedFramebufferAttachmentParameteri(sourceFrameBuffer,
-                GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+        int vanillaDepth = this.sourceDepthTexture(sourceFrameBuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, this.vanillaDepthCopyFb.id);
         this.vanillaDepthCopyBlit.bind();
         glBindTextureUnit(0, vanillaDepth);
         org.lwjgl.opengl.GL33C.glBindSampler(0, 0);
         this.vanillaDepthCopyBlit.blit();
-        glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        //1.46.0: no memory barrier: a raster write followed by a texture read in a later draw is ordered by GL already
+        // (barriers are for image stores and buffer writes from shaders)
 
         //2: composite into the Minecraft framebuffer; ownership is decided in the shader, depth always written
         glBindFramebuffer(GL_FRAMEBUFFER, sourceFrameBuffer);
@@ -301,6 +311,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         //Water in the band is left to vanilla here and mixed back in after vanilla translucents (renderWaterBlend)
         //1.44.3: with water-shading extensions the band keeps vanilla's water alone (lodWaterSwitchWithExtensions)
         //1.45.0 (API 5): only extensions that shade water (REQUIRE_SHADES_WATER); API 4 ones by having fragment code
+        //1.46.0: off by default (config file only): the water blend no longer stacks two water layers
         boolean switchWater = me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterSwitchWithExtensions
                 && me.cortex.voxy.client.api.ext.LodShaderExtensions.shadesWater();
         this.waterBlendPending = me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterBlend && !switchWater
@@ -311,7 +322,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         this.waterBlendHeight = srcHeight;
 
         glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        //1.46.0: premultiplied output (the shader no longer un-premultiplies, see lod_composite.frag)
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glEnable(GL_DEPTH_TEST);
         org.lwjgl.opengl.GL11C.glDepthFunc(org.lwjgl.opengl.GL11C.GL_ALWAYS);
         org.lwjgl.opengl.GL11C.glDepthMask(true);
@@ -319,13 +331,27 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         org.lwjgl.opengl.GL11C.glDepthFunc(this.properties.closerEqualDepthCompare());
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
+        if (this.waterBlendPending) {
+            this.copyUnderWater(sourceFrameBuffer, srcWidth, srcHeight);
+        }
         org.lwjgl.opengl.GL33C.glBindSampler(3, 0);
         org.lwjgl.opengl.GL11C.glViewport(0, 0, viewport.width, viewport.height);
     }
 
+    /** 1.46.0: copies the frame before vanilla translucents (composite included) for the water blend. */
+    private void copyUnderWater(int sourceFrameBuffer, int srcWidth, int srcHeight) {
+        if (this.underWaterCopy == null || this.underWaterCopy.getWidth() != srcWidth || this.underWaterCopy.getHeight() != srcHeight) {
+            if (this.underWaterCopy != null) this.underWaterCopy.free();
+            this.underWaterCopy = new GlTexture().store(GL_RGBA8, 1, srcWidth, srcHeight);
+            this.underWaterCopyFb.bind(GL_COLOR_ATTACHMENT0, this.underWaterCopy).verify();
+        }
+        org.lwjgl.opengl.GL45C.glBlitNamedFramebuffer(sourceFrameBuffer, this.underWaterCopyFb.id,
+                0, 0, srcWidth, srcHeight, 0, 0, srcWidth, srcHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+
     /** Textures and uniforms of composite_common.glsl, for the bound composite or water blend shader. */
     private void bindCompositeUniforms(FullscreenBlit blit, Viewport<?> viewport) {
-        this.applyFogUniforms();
+        this.applyFogUniforms(blit);
         applyExtensionFog(blit);
         glBindTextureUnit(0, this.fb.getDepthTex().id);
         org.lwjgl.opengl.GL33C.glBindSampler(0, 0);
@@ -399,7 +425,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         org.lwjgl.opengl.GL11C.glStencilMask(0xFF);
         org.lwjgl.opengl.GL11C.glStencilFunc(org.lwjgl.opengl.GL11C.GL_EQUAL, 1, STENCIL_DRAW_MASK);
         glEnable(GL_DEPTH_TEST);
-        glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        //1.46.0: no memory barrier after a raster pass (see finishOwnership)
     }
 
     /** Drops a water blend queued by an earlier frame (called before each LOD frame). */
@@ -421,7 +447,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         this.waterBlendPending = false;
         var viewport = this.waterBlendViewport;
         this.waterBlendViewport = null;
-        if (viewport == null || this.vanillaDepthCopy == null || this.translucentMask == null) {
+        if (viewport == null || this.vanillaDepthCopy == null || this.translucentMask == null || this.underWaterCopy == null) {
             return;
         }
         if (this.waterBlendBlit == null) {
@@ -432,13 +458,17 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         glDisable(GL_STENCIL_TEST);
         this.waterBlendBlit.bind();
         this.bindCompositeUniforms(this.waterBlendBlit, viewport);
+        glBindTextureUnit(6, this.underWaterCopy.id);
+        org.lwjgl.opengl.GL33C.glBindSampler(6, 0);
         glEnable(GL_BLEND);
-        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        //1.46.0: premultiplied, opaque LOD water mixed over the vanilla pixel by coverage
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glEnable(GL_DEPTH_TEST);
         org.lwjgl.opengl.GL11C.glDepthFunc(org.lwjgl.opengl.GL11C.GL_LEQUAL);//vanilla's depth convention
         org.lwjgl.opengl.GL11C.glDepthMask(false);
         this.waterBlendBlit.blit();
         org.lwjgl.opengl.GL11C.glDepthMask(true);
+        glBindTextureUnit(6, 0);
     }
 
     @Override
@@ -469,10 +499,12 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         if (this.vanillaDepthCopyBlit != null) this.vanillaDepthCopyBlit.delete();
         if (this.vanillaDepthCopy != null) this.vanillaDepthCopy.free();
         this.vanillaDepthCopyFb.free();
+        if (this.underWaterCopy != null) this.underWaterCopy.free();
+        this.underWaterCopyFb.free();
         org.lwjgl.opengl.GL33C.glDeleteSamplers(this.linearColourSampler);
         if (this.colourTex != null) {
             this.colourTex.free();
-            this.colourSSAOTex.free();
+            if (this.colourSSAOTex != null) this.colourSSAOTex.free();
         }
         super.free0();
     }

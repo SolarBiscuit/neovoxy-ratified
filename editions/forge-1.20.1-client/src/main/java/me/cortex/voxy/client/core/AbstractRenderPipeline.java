@@ -388,6 +388,27 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         return true;
     }
 
+    //1.46.0: depth attachment of a framebuffer other than Minecraft's main target, cached per framebuffer and main target
+    // size (a glGet every frame can stall threaded drivers)
+    private int cachedDepthSourceFb = -1, cachedDepthSourceWidth = -1, cachedDepthSourceHeight = -1, cachedDepthSourceTex;
+
+    /** Depth texture of the framebuffer LODs composite into: the main target's own field, else a cached lookup. */
+    protected final int sourceDepthTexture(int sourceFrameBuffer) {
+        var main = net.minecraft.client.Minecraft.getInstance().getMainRenderTarget();
+        if (main.frameBufferId == sourceFrameBuffer && main.getDepthTextureId() > 0) {
+            return main.getDepthTextureId();
+        }
+        if (sourceFrameBuffer != this.cachedDepthSourceFb || main.width != this.cachedDepthSourceWidth
+                || main.height != this.cachedDepthSourceHeight || this.cachedDepthSourceTex == 0) {
+            this.cachedDepthSourceTex = glGetNamedFramebufferAttachmentParameteri(sourceFrameBuffer,
+                    GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+            this.cachedDepthSourceFb = sourceFrameBuffer;
+            this.cachedDepthSourceWidth = main.width;
+            this.cachedDepthSourceHeight = main.height;
+        }
+        return this.cachedDepthSourceTex;
+    }
+
     protected void initDepthStencil(Viewport<?> viewport, int sourceFrameBuffer, int targetFb,
                                     int srcWidth, int srcHeight, int width, int height) {
         glClearNamedFramebufferfi(targetFb, GL_DEPTH_STENCIL, 0, this.properties.clearDepth(), 1);
@@ -408,7 +429,7 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
         LodBoundaryFade.Distances boundary = LodBoundaryFade.getDistances();
         boolean combinedPass = boundary.enabled() && this.combinedStencilSetup != null;
         (combinedPass ? this.combinedStencilSetup : this.depthStencilSetup).bind();
-        int depthTexture = glGetNamedFramebufferAttachmentParameteri(sourceFrameBuffer, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+        int depthTexture = this.sourceDepthTexture(sourceFrameBuffer);
         glBindTextureUnit(0, depthTexture);
         glBindSampler(0, DEPTH_SAMPLER);
         glUniform2f(1,((float)width)/srcWidth, ((float)height)/srcHeight);

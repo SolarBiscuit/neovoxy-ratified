@@ -26,6 +26,7 @@ layout(location = 14) uniform int ownershipMode;
 layout(location = 15) uniform float coverageOverride;
 
 #import <voxy:util/depthutils.glsl>
+#import <voxy:util/band.glsl>
 
 in vec2 UV;
 
@@ -73,11 +74,11 @@ void main() {
                 * vec4(screenUv * 2.0 - 1.0, windowToNdcDepth(vanillaDepth), 1.0);
         cameraRelativePosition = cameraRelative.xyz / cameraRelative.w;
 
-        float cameraDistance = length(cameraRelativePosition);
+        //1.46.0: band metric of util/band.glsl (vanilla's cylindrical section distance), as every other band test
+        float cameraDistance = bandMetric(cameraRelativePosition);
         if (cameraDistance > lodBoundaryFadeStart) {
             inBand = true;
-            float lodCoverage = smoothstep(lodBoundaryFadeStart, lodBoundaryFadeEnd, cameraDistance);
-            lodCoverage *= lodCoverage;
+            float lodCoverage = bandCoverage(cameraDistance, lodBoundaryFadeStart, lodBoundaryFadeEnd);
             if (coverageOverride >= 0.0) lodCoverage = coverageOverride;
             //coverage is 1 from the fade end on and the dither stays below 1, so everything past it is handed over
             //World size of one screen pixel at this depth: the next pixel up unprojected at the same depth

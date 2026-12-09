@@ -13,6 +13,11 @@
 //     disabled for the session. Code that fails to compile alone disables only that extension.
 //   - Threads (1.45.3): glslCommon/glslVertex/glslFragment/glslFog, requires and targetApi are read on the render
 //     thread only (they may touch GL state); the mesh and model bake threads use the render thread's last answers.
+//   - Band metric (1.46.0): the transition band (boundaryFadeStart/End, AtmospheraLib's atmos_Lod.xy) is measured with
+//     voxyExt_bandMetric(cameraRelative) = max(length(xz), abs(y)), vanilla's cylindrical section distance, no longer the
+//     3D length. The 3D length is never smaller, so fades written against it still finish before the band starts.
+//   - Composite (1.46.0): the LOD colour stays premultiplied through the composite. Translucent output may add light
+//     beyond its coverage (rgb > alpha, e.g. a reflection over nothing); it is no longer clamped by an un-premultiply.
 //
 // API 5 (NeoVoxy 1.45.0): nothing changes in these shaders either. Java side: animationRefreshHz (how often an
 // animating extension needs a new still-camera LOD image), afterLodDraw / beforeComposite / afterComposite, the
@@ -56,6 +61,9 @@
 //   f.colour.rgb = f.albedo.rgb * f.bathyTint * lit;
 //   #endif
 // The /voxy debug views that replace the light colour (LOD level, stored light, full bright) break that equality.
+
+#import <voxy:util/band.glsl>
+#define voxyExt_bandMetric bandMetric
 
 #if defined(VOXY_EXT_VERTEX) && !defined(PATCHED_SHADER)
 #define VOXY_EXT_RUN_VERTEX

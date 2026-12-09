@@ -115,7 +115,9 @@ public final class CompositeDebug {
         if (mc.player != null) {
             HitResult hit = mc.player.pick(512, 1.0f, true);
             if (hit.getType() != HitResult.Type.MISS) {
-                double distance = mc.gameRenderer.getMainCamera().getPosition().distanceTo(hit.getLocation());
+                var cam = mc.gameRenderer.getMainCamera().getPosition();
+                var at = hit.getLocation();
+                double distance = me.cortex.voxy.client.core.rendering.LodBoundaryFade.metric(at.x - cam.x, at.y - cam.y, at.z - cam.z);//1.46.0: band metric
                 var band = me.cortex.voxy.client.core.rendering.LodBoundaryFade.getDistances();
                 where = String.format(" (crosshair %.0f blocks, band %.0f-%.0f)", distance, band.fadeStart(), band.fadeEnd());
             }

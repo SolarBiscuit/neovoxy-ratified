@@ -65,7 +65,9 @@ public class VoxyConfig
     /** {@link #BIOME_BLEND_VIDEO_SETTINGS} follows the vanilla Biome Blend video setting. */
     public int biomeBlendRadius = BIOME_BLEND_VIDEO_SETTINGS;
     public String biomeBlendScope = "water";
-    public boolean enableLodBoundaryFade = false;//Experimental on 1.20.1: see docs/LOD-HANDOFF-PLAN-1.20.1.md
+    //Circular vanilla -> LOD transition. 1.46.0: always on (config file only, no longer in Video Settings); see
+    // docs/LOD-HANDOFF-PLAN-1.20.1.md
+    public boolean enableLodBoundaryFade = true;
     public int lodBoundaryFadeLength = 16;
     public int lodBoundaryInset = 8;
     public boolean enableExtendedRequestDistance = false;
@@ -109,7 +111,12 @@ public class VoxyConfig
     //1.44.3: with LOD shader extensions that shade water (fragment code), the band keeps the vanilla water up to the
     // vanilla edge instead of mixing the LOD water over it: two shaded water layers stacked their sky reflections and
     // lost the per-channel transmittance (a pale ring that moved with the player). Off: the 1.43 blend.
-    public boolean lodWaterSwitchWithExtensions = true;
+    //1.46.0: off by default and config file only: the water blend makes the LOD side opaque first, so the layers no
+    // longer stack (a hard water ring at the chunk edge is what this option leaves)
+    public boolean lodWaterSwitchWithExtensions = false;
+    //1.46.0: one-time config migrations already applied (absent in older files, so 0 there)
+    public int configRevision = 0;
+    private static final int CONFIG_REVISION = 1;
     public boolean debugCompositeView = false;//1.44.4: /voxy debug composite view from the config file (test runs); not in the screen
     public boolean lodLandBlend = true;//circular transition: land and leaves cross-faded where vanilla and LOD agree (config file only)
     public int lodAnimationRefresh = 0;//animated extensions: 0 full (no still-camera reuse), 1 capped (reuse <= 33 ms), 2 off (old 50 ms reuse)
@@ -199,6 +206,9 @@ public class VoxyConfig
                     var conf = GSON.fromJson(reader, VoxyConfig.class);
                     if (conf != null) {
                         conf.sanitize();
+                        if (conf.migrate()) {
+                            conf.save();
+                        }
                         return conf;
                     } else {
                         Logger.error("Failed to load voxy config, resetting");
@@ -209,6 +219,7 @@ public class VoxyConfig
             }
             Logger.info("Config doesnt exist, creating new");
             var config = new VoxyConfig();
+            config.configRevision = CONFIG_REVISION;
             config.save();
             return config;
         } else {
@@ -236,6 +247,23 @@ public class VoxyConfig
             Logger.error("Failed to write config file", e);
             try { Files.deleteIfExists(temporary); } catch (IOException ignored) {}
         }
+    }
+
+    /**
+     * One-time changes for configs written by older versions; true when something changed. Revision 1 (1.46.0): the
+     * circular transition is always on, and shaded water blends instead of switching at the chunk edge.
+     */
+    private boolean migrate() {
+        if (this.configRevision >= CONFIG_REVISION) {
+            return false;
+        }
+        if (this.configRevision < 1) {
+            this.enableLodBoundaryFade = true;
+            this.lodWaterSwitchWithExtensions = false;
+        }
+        this.configRevision = CONFIG_REVISION;
+        Logger.info("Voxy config migrated to revision " + CONFIG_REVISION);
+        return true;
     }
 
     public void sanitize() {

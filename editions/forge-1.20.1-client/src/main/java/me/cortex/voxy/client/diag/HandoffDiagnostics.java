@@ -139,7 +139,7 @@ public final class HandoffDiagnostics {
                     BlockPos pos = new BlockPos(x, y, z);
                     BlockState state = level.getBlockState(pos);
                     if (state.isAir()) continue;
-                    double dist = cam.distanceTo(new Vec3(x + 0.5, y + 1.0, z + 0.5));
+                    double dist = me.cortex.voxy.client.core.rendering.LodBoundaryFade.metric(x + 0.5 - cam.x, y + 1.0 - cam.y, z + 0.5 - cam.z);//1.46.0: band metric
                     String band = dist < fadeStart ? "inside" : dist < fadeEnd ? "band" : "beyond";
                     long v0 = sections.voxel(0, x, y, z);
                     long a0 = sections.voxel(0, x, y + 1, z);

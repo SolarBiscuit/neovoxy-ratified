@@ -87,9 +87,10 @@ public final class DepthCheck {
             } else {
                 double now = distance(inverseVanillaMvp, clipZeroToOne ? depth : depth * 2.0f - 1.0f);
                 double old = distance(inverseVanillaMvp, depth);
+                double metric = metric(inverseVanillaMvp, clipZeroToOne ? depth : depth * 2.0f - 1.0f);
                 String owner;
-                if (!band.enabled() || now <= band.fadeStart()) owner = "vanilla";
-                else if (now >= band.fadeEnd()) owner = "LOD (guarded)";
+                if (!band.enabled() || metric <= band.fadeStart()) owner = "vanilla";
+                else if (metric >= band.fadeEnd()) owner = "LOD (guarded)";
                 else owner = "band (dithered, guarded)";
                 String verdict = rayDistance < 0 ? "" : Math.abs(now - rayDistance) <= Math.max(1.0, rayDistance * 0.02)
                         ? ", matches ray" : ", DOES NOT match ray";
@@ -105,6 +106,13 @@ public final class DepthCheck {
         Logger.info(line);
         HandoffDiagnostics.say(line);
         if (out != null) out.accept(line);
+    }
+
+    /** 1.46.0: band metric of the centre pixel (LodBoundaryFade.metric). */
+    private static double metric(Matrix4fc inverseMvp, float ndcDepth) {
+        Vector4f p = new Vector4f(0.0f, 0.0f, ndcDepth, 1.0f).mul(inverseMvp);
+        p.div(p.w);
+        return me.cortex.voxy.client.core.rendering.LodBoundaryFade.metric(p.x, p.y, p.z);
     }
 
     private static double distance(Matrix4fc inverseMvp, float ndcDepth) {

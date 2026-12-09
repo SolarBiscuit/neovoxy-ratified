@@ -65,6 +65,7 @@ layout(location = 0) out vec4 outColour;
 #import <voxy:lod/pos_util.glsl>
 #define VOXY_EXT_STAGE_FRAGMENT
 #import <voxy:lod/ext/api.glsl>
+#import <voxy:util/band.glsl>
 #ifdef VOXY_EXT_RUN_ANY
 layout(location = 11) in flat uvec2 voxyExtFlat;
 layout(location = 12) in vec4 voxyExtVary;
@@ -279,9 +280,13 @@ bool hasDedicatedTrack() {
     vec3 origin = vec3((block >> 4) * 16 - baseSectionPos * 32) - cameraSubPos;
     float distanceSq = dot(origin, origin);
     if (distanceSq < trackReplacement.y || distanceSq > trackReplacement.z) return false;
-    uint mask = uint(replacedTracks.length()) - 1u;
+    //1.46.0: a zero-length table cannot underflow the mask, and probing is capped (the table is at most half full)
+    uint tableLength = uint(replacedTracks.length());
+    if (tableLength == 0u) return false;
+    uint mask = tableLength - 1u;
     uint slot = (uint(block.x) * 73856093u ^ uint(block.y) * 19349663u ^ uint(block.z) * 83492791u) & mask;
-    for (uint i = 0u; i <= mask; i++) {
+    uint probes = min(tableLength, 64u);
+    for (uint i = 0u; i < probes; i++) {
         ivec4 entry = replacedTracks[slot];
         if (entry.w == 0) return false;
         if (all(equal(entry.xyz, block))) return true;
@@ -412,9 +417,11 @@ void main() {
     // LOD instead of opening onto caves); from the start on the stencil/depth setup decides ownership. Water and other
     // translucents follow the terrain pixel they lie over: they only draw where the stencil gave that pixel to the LOD,
     // and the composite depth then keeps vanilla water from drawing a second surface there.
+    // 1.46.0: measured with the band metric (util/band.glsl, vanilla's cylindrical section distance) like the stencil
+    // setup and the composites, so the three agree on where the band starts at every camera height.
     vec3 boundaryOffset = trackLocalPosition - cameraSubPos;//exact per fragment (planar quads), unlike a varying of the squared distance
     bool useChunkBounds = circularLodBoundaryEnabled < 0.5
-            || dot(boundaryOffset, boundaryOffset) < lodBoundaryFadeStart * lodBoundaryFadeStart;
+            || bandMetric(boundaryOffset) < lodBoundaryFadeStart;
     if (useChunkBounds && DEPTH_SCALAR_COMPARE(gl_FragCoord.z,
             texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r)) {
         discard;

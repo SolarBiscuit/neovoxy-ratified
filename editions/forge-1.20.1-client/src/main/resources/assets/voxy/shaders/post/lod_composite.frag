@@ -6,6 +6,9 @@
 // vanilla depth, with the same rules as the stencil/depth setup: vanilla closer than the handoff start keeps its
 // pixel, in the transition band the world-stable dither hands pixels to the LOD, beyond it (or where vanilla has
 // nothing) the LOD draws. Water in the band goes to vanilla and lod_water_blend.frag mixes the LOD back in smoothly.
+//1.46.0: the band is measured with bandMetric (vanilla's cylindrical section distance), and the output stays
+// premultiplied (blended ONE, ONE_MINUS_SRC_ALPHA). Un-premultiplying blew up LOD water whose extension adds a reflection
+// beyond its coverage (rgb > alpha): the RGBA8 target clamped it, which showed as white flicker on refresh-rate frames.
 
 #import <voxy:post/composite_common.glsl>
 
@@ -20,17 +23,20 @@ void main() {
     }
     float lodDepth = texelFetch(lodDepthTex, lodTexel, 0).r;
     bool filled = false;
-    if (reprojected != 0 && !lodDepthEmpty(lodDepth) && texelFetch(colourTex, lodTexel, 0).a <= 0.0f
+    if (reprojected != 0 && !lodDepthEmpty(lodDepth) && !lodHasColour(texelFetch(colourTex, lodTexel, 0))
             && lodBoundaryFadeEnd > lodBoundaryFadeStart) {
         //Refresh rate, guard shadow: where vanilla had geometry when the image was drawn, the guard depth kept the LOD
         // terrain behind it out of the image. A swaying vanilla leaf that has moved off such a pixel since then
         // uncovers it, and the sky showed through instead of the LOD terrain behind the tree. Take the farthest
-        // LOD texel nearby with colour (what lies behind), within 4 texels (Gale's sway at the band, zoom included)
+        // LOD texel nearby with colour (what lies behind), within 4 texels (Gale's sway at the band, zoom included).
+        //1.46.0: opaque texels first (a translucent texel over nothing is not what lies behind a leaf), compared by
+        // depth (monotonic along nearby rays) instead of one unprojection per tap
         vec3 skyCheck;
         float skyDepth;
         if (!vanillaSurface(UV, skyCheck, skyDepth)) {
             ivec2 lodSize = textureSize(lodDepthTex, 0);
-            float bestFar = -1.0f;
+            bool foundOpaque = false;
+            bool foundAny = false;
             ivec2 bestTexel = lodTexel;
             float bestDepth = lodDepth;
             for (int i = 0; i < 81; i++) {
@@ -38,15 +44,19 @@ void main() {
                 if (offset == ivec2(0)) continue;
                 ivec2 texel = clamp(lodTexel + offset, ivec2(0), lodSize - 1);
                 float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
-                if (lodDepthEmpty(tapDepth) || texelFetch(colourTex, texel, 0).a <= 0.0f) continue;
-                float tapDistance = length(imagePointAt(texel, tapDepth));
-                if (tapDistance > bestFar) {
-                    bestFar = tapDistance;
+                if (lodDepthEmpty(tapDepth)) continue;
+                vec4 tapColour = texelFetch(colourTex, texel, 0);
+                if (!lodHasColour(tapColour)) continue;
+                bool opaque = tapColour.a >= 0.999f;
+                if (foundOpaque && !opaque) continue;
+                if (!foundAny || (opaque && !foundOpaque) || DEPTH_SCALAR_COMPARE(bestDepth, tapDepth)) {
+                    foundAny = true;
+                    foundOpaque = foundOpaque || opaque;
                     bestTexel = texel;
                     bestDepth = tapDepth;
                 }
             }
-            if (bestFar < 0.0f) {
+            if (!foundAny) {
                 discard;
             }
             lodTexel = bestTexel;
@@ -64,27 +74,29 @@ void main() {
         if (reprojected == 0 || lodBoundaryFadeEnd <= lodBoundaryFadeStart || vanillaSurface(UV, skyCheck, skyDepth)) {
             discard;
         }
+        //1.46.0: nearest first (rings by screen distance), opaque texels only (a stale leaf is opaque; water over nothing
+        // must not spread onto sky pixels), one unprojection per candidate that has colour
+        const ivec2 RING[24] = ivec2[24](
+                ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+                ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1),
+                ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2),
+                ivec2(2, 1), ivec2(-2, 1), ivec2(2, -1), ivec2(-2, -1),
+                ivec2(1, 2), ivec2(-1, 2), ivec2(1, -2), ivec2(-1, -2),
+                ivec2(2, 2), ivec2(-2, 2), ivec2(2, -2), ivec2(-2, -2));
         ivec2 lodSize = textureSize(lodDepthTex, 0);
-        int bestDistance = 1000;
-        ivec2 bestTexel = lodTexel;
-        float bestDepth = lodDepth;
-        for (int i = 0; i < 25; i++) {
-            ivec2 offset = ivec2(i % 5 - 2, i / 5 - 2);
-            int screenDistance = offset.x * offset.x + offset.y * offset.y;
-            if (screenDistance == 0 || screenDistance >= bestDistance) continue;
-            ivec2 texel = clamp(lodTexel + offset, ivec2(0), lodSize - 1);
+        bool found = false;
+        for (int i = 0; i < 24 && !found; i++) {
+            ivec2 texel = clamp(lodTexel + RING[i], ivec2(0), lodSize - 1);
             float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
-            if (lodDepthEmpty(tapDepth) || texelFetch(colourTex, texel, 0).a <= 0.0f) continue;
-            if (length(imagePointAt(texel, tapDepth)) > lodBoundaryFadeEnd + 32.0f) continue;
-            bestDistance = screenDistance;
-            bestTexel = texel;
-            bestDepth = tapDepth;
+            if (lodDepthEmpty(tapDepth) || texelFetch(colourTex, texel, 0).a < 0.999f) continue;
+            if (bandMetric(imagePointAt(texel, tapDepth)) > lodBoundaryFadeEnd + 32.0f) continue;
+            found = true;
+            lodTexel = texel;
+            lodDepth = tapDepth;
         }
-        if (bestDistance == 1000) {
+        if (!found) {
             discard;
         }
-        lodTexel = bestTexel;
-        lodDepth = bestDepth;
         filled = true;
     }
     vec3 point = imagePointAt(lodTexel, lodDepth);
@@ -102,7 +114,8 @@ void main() {
     if (vanillaSurface(UV, vanillaPosition, vanillaDepth)) {
         float vanillaDistance = length(vanillaPosition);
         if (circular) {
-            if (vanillaDistance <= lodBoundaryFadeStart) {
+            float vanillaMetric = bandMetric(vanillaPosition);
+            if (vanillaMetric <= lodBoundaryFadeStart) {
                 discard;
             }
             if (waterHandoff != 0 && maskNear(lodTexel)) {
@@ -112,8 +125,7 @@ void main() {
                 if (compositeView == 0) discard;
                 waterToVanilla = true;
             } else {
-                float lodCoverage = smoothstep(lodBoundaryFadeStart, lodBoundaryFadeEnd, vanillaDistance);
-                lodCoverage *= lodCoverage;
+                float lodCoverage = bandCoverage(vanillaMetric, lodBoundaryFadeStart, lodBoundaryFadeEnd);
                 if (coverageOverride >= 0.0f) lodCoverage = coverageOverride;
                 float guardDistance = vanillaDistance * (1.0f + min(2.0f / max(vanillaDistance, 1.0f), 0.125f));
                 float surfaceMargin = guardDistance - vanillaDistance;
@@ -121,7 +133,7 @@ void main() {
                 // LOD is blended over the vanilla pixel by the coverage instead of dithered, so the band has no speckle
                 // at any zoom; where they differ (silhouettes, overhangs) the dither below decides as before
                 if (landBlend != 0 && !filled && lodDistance <= guardDistance && lodDistance >= vanillaDistance - surfaceMargin
-                        && texelFetch(colourTex, lodTexel, 0).a > 0.0f) {
+                        && lodHasColour(texelFetch(colourTex, lodTexel, 0))) {
                     if (lodCoverage <= 0.0f) discard;
                     blendAlpha = lodCoverage;
                 } else {
@@ -150,7 +162,7 @@ void main() {
                         ivec2 texel = clamp(lodTexel + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), lodSize - 1);
                         if (i == 4) continue;
                         float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
-                        if (lodDepthEmpty(tapDepth) || texelFetch(colourTex, texel, 0).a <= 0.0f) continue;
+                        if (lodDepthEmpty(tapDepth) || !lodHasColour(texelFetch(colourTex, texel, 0))) continue;
                         vec3 tapPoint = imagePointAt(texel, tapDepth);
                         float tapDistance = length(tapPoint);
                         if (tapDistance > guardDistance) continue;
@@ -185,22 +197,20 @@ void main() {
         colour = texelFetch(colourTex, lodTexel, 0);
     } else {
         colour = sampleLodColour(imageUv, lodDistance, false, point, tapSpread);
-        if (colour.a <= 0.0f) {
+        if (!lodHasColour(colour)) {
             colour = texelFetch(colourTex, lodTexel, 0);
         }
     }
-    if (colour.a <= 0.0f) {
+    if (!lodHasColour(colour)) {
         discard;
     }
     bool partialAlpha = colour.a < 0.999f;
-    //The LOD colour is premultiplied (cleared to 0, translucents blended over it): undo it so translucent texels
-    // composite with their own alpha
-    colour.rgb /= colour.a;
-    colour.rgb = applyLodFog(colour.rgb, lodTexel, lodDepth);
+    //The LOD colour is premultiplied (cleared to 0, translucents blended over it) and composited as such
+    colour.rgb = applyLodFog(colour.rgb, colour.a, point);
     gl_FragDepth = lodWindowDepth(point, 0.5f * tapSpread);
     if (blendAlpha < 0.999f) {
         //Cross-faded: the vanilla surface stays in the depth buffer (the two lie within the guard margin)
-        colour.a *= blendAlpha;
+        colour *= blendAlpha;
         gl_FragDepth = vanillaDepth;
     }
 

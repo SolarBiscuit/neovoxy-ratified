@@ -7,7 +7,7 @@ import net.minecraft.world.level.material.FogType;
 
 /**
  * Camera-centred handoff band between vanilla terrain and LODs (port of the 26.1.2 circular LOD transition).
- * Between fadeStart and fadeEnd (3D distance from the camera, in blocks) loaded vanilla terrain is replaced by LOD
+ * Between fadeStart and fadeEnd (band metric from the camera, in blocks; 3D distance before 1.46.0) loaded vanilla terrain is replaced by LOD
  * pixels with a world-stable ordered dither whose coverage rises across the band; past fadeEnd only LODs draw.
  * Off under Oculus shader packs (they own their own LOD transitions), underwater and with a detached camera.
  */
@@ -27,6 +27,14 @@ public final class LodBoundaryFade {
 
     public record Distances(float fadeStart, float fadeEnd) {
         public boolean enabled() { return this.fadeEnd > this.fadeStart; }
+    }
+
+    /**
+     * 1.46.0: the band metric of util/band.glsl, camera-relative: Sodium/Embeddium's section distance test (vanilla's
+     * cylindrical fog shape), so the band follows where vanilla terrain ends at every camera height.
+     */
+    public static double metric(double dx, double dy, double dz) {
+        return Math.max(Math.sqrt(dx * dx + dz * dz), Math.abs(dy));
     }
 
     public static Distances getDistances() {

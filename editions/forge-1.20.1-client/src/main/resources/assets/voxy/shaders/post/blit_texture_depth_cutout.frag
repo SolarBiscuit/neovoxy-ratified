@@ -15,6 +15,8 @@ layout(location = 6) uniform int fogShape;
 layout(location = 7) uniform float fogIntensity;
 layout(location = 8) uniform float fogDensity;
 layout(location = 9) uniform int linearFog;
+//1.46.0: vanilla's own fog (required or closed in): true distance; otherwise NeoVoxy's optional fog at twice it
+layout(location = 23) uniform int exactFog;
 #endif
 #endif
 
@@ -29,13 +31,6 @@ layout(location = 9) uniform int linearFog;
 
 out vec4 colour;
 in vec2 UV;
-
-//Pre-1.40.3 reconstruction (window depth read as zero-to-one NDC, about twice the real distance on 1.20.1). Only the
-// environmental fog still uses it, so the fog look tuned on top of it does not change.
-vec3 rev3d(vec3 clip) {
-    vec4 view = invProjMat * vec4(SCREEN2NDC(clip),1.0f);
-    return view.xyz/view.w;
-}
 
 //Window depth <-> NDC z for the current GL clip mode. 1.20.1 never enables glClipControl, so both the Voxy and the
 // vanilla depth are 0.5*ndc+0.5 (USE_ZERO_ONE_DEPTH only describes the shape of the Voxy projection matrix)
@@ -65,7 +60,6 @@ void main() {
 
     //Exact reprojection into the vanilla depth buffer (the old one only roughly cancelled two convention errors and put
     // LOD surfaces a few blocks too far for the vanilla depth test at the render distance)
-    vec3 fogPoint = rev3d(vec3(UV.xy, depth));
     vec3 point = rev3dExact(UV.xy, depth);
     vec3 extPoint = point;
     if (lodDepthBias > 0.0f) {
@@ -100,7 +94,11 @@ void main() {
     //Vanilla's required fog (linearFog 1) always applies; extensions only scale the optional fog
     float intensity = linearFog != 0 ? fogIntensity : fogIntensity * clamp(builtIn, 0.0, 1.0);
     if (intensity > 0.0){
-        float dist = getFragDistance(fogShape, fogPoint.xyz);
+        //1.46.0: the exact point. NeoVoxy's optional fog keeps its legacy distance, which was the pre-1.40.3 reconstruction
+        // (window depth read as zero-to-one NDC): exactly twice the true distance on 1.20.1, so its look is unchanged.
+        // Vanilla's own fog (exactFog) now uses the true distance, like the vanilla terrain next to the LODs
+        float dist = getFragDistance(fogShape, extPoint);
+        if (exactFog == 0) dist *= 2.0;
         float linearAmount = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 0.0001), 0.0, 1.0);
         float fogLerp = linearFog != 0 ? linearAmount : smoothstep(0.0, 1.0, linearAmount);
         if (fogDensity > 0.0) {

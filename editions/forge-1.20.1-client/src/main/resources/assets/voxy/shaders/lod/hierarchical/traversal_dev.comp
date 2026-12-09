@@ -20,7 +20,7 @@ layout(binding = SCENE_UNIFORM_BINDING, std140) uniform SceneUniform {
     float renderDistance;
     //x: distance falloff exponent (0 = off), y: hidden fraction that stops refining (0 = off)
     vec4 lodCull;
-    //x: circular handoff band start, y: end (3D blocks from the camera, both 0 when the handoff is off)
+    //x: circular handoff band start, y: end (band metric, blocks from the camera, both 0 when the handoff is off)
     vec4 lodBand;
 };
 
@@ -138,7 +138,11 @@ bool isInHandoffBand(in UnpackedNode node) {
     vec3 far = furthestPointToCamera(node);
     float nearEdge = lodBand.x - 2.0f;
     float farEdge = lodBand.y + 2.0f;
-    return dot(close, close) <= farEdge * farEdge && dot(far, far) >= nearEdge * nearEdge;
+    //1.46.0: band metric of util/band.glsl (max(length(xz), abs(y)), monotonic per axis, so the box's closest and
+    // furthest points bound it), as the stencil setup and the composites measure the band
+    float closeMetric = max(length(close.xz), abs(close.y));
+    float farMetric = max(length(far.xz), abs(far.y));
+    return closeMetric <= farEdge && farMetric >= nearEdge;
 }
 
 void traverse(in UnpackedNode node) {
