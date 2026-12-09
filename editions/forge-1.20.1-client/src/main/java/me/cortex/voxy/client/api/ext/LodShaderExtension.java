@@ -27,7 +27,8 @@ public interface LodShaderExtension {
     /**
      * Global-scope GLSL emitted in both stages and both passes (uniform blocks, functions, constants). NeoVoxy reads one
      * member of each uniform block declared here in the hooks of every stage that declares it (an AMD driver crash
-     * guard; see LodShaderExtensions).
+     * guard; see LodShaderExtensions). Like the other GLSL getters, {@link #requires} and {@link #targetApi}, called on
+     * the render thread only.
      */
     default String glslCommon() {
         return "";

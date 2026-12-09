@@ -230,6 +230,10 @@ public class VoxyRenderSystem {
             this.properties = RenderProperties.getRenderProperties();
             //A coarsened precision measured under another pipeline (e.g. a shader pack) would linger for minutes
             me.cortex.voxy.client.core.rendering.LodGpuBudget.reset();
+            //1.45.3: read the LOD shader extensions' build-time answers here, on the render thread, before the model bake
+            // thread and the mesh workers start asking (they only ever see these answers; a GL call from an extension
+            // on their threads aborted the process in 1.45.1)
+            me.cortex.voxy.client.api.ext.LodShaderExtensions.beginBuild();
             var backendFactory = getRenderBackendFactory();
             {
                 this.modelService = modelService = new ModelBakerySubsystem(world.getMapper());

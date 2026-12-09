@@ -1,5 +1,6 @@
 package me.cortex.voxy.client.api.ext;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.IGetVoxyRenderSystem;
 import me.cortex.voxy.client.core.rendering.LodBoundaryFade;
@@ -46,6 +47,11 @@ import java.util.regex.Pattern;
  * {@code glslFog}, {@link LodShaderExtension#requires} and {@link LodShaderExtension#targetApi}) are read once per
  * renderer or shader build (and after {@link #requestShaderRebuild} / {@link #requestRendererRebuild}), not per frame.
  * {@link LodShaderExtension#animating} and {@link LodShaderExtension#animationRefreshHz} stay live.
+ * <p>
+ * Threads (1.45.3): the build-time answers are only ever read on the render thread, as in 1.45.0 and before. The mesh
+ * and model bake threads use the answers the render thread last read and never call those methods. (1.45.1 and
+ * 1.45.2 could read them on the model bake thread. AtmospheraLib's {@code glslCommon} reads GL state, and LWJGL aborts
+ * the whole process for a GL call on a thread without a context: the game closed with no crash report on join.)
  */
 public final class LodShaderExtensions {
     public static final int API_VERSION = 5;
@@ -120,6 +126,8 @@ public final class LodShaderExtensions {
         final AtomicInteger failures = new AtomicInteger();
         final Set<String> logged = ConcurrentHashMap.newKeySet();
         volatile String disabledReason;
+        //Render thread: the targetApi()/API 5 mismatch warning was given (on the first snapshot build that saw it)
+        boolean warned;
         //Render thread: beforeLodDraw threw in the current pass, so its afterLodDraw is skipped
         boolean beforeFailed;
 
@@ -178,7 +186,10 @@ public final class LodShaderExtensions {
     }
 
     private static final List<Entry> ENTRIES = new CopyOnWriteArrayList<>();
-    private static volatile Snapshot snapshot;//null: build on next use
+    //Last answers the render thread read; never null. Workers read it as is and never rebuild it
+    private static volatile Snapshot snapshot = Snapshot.EMPTY;
+    //Set by any thread when the answers may have changed; the render thread rebuilds on its next use
+    private static volatile boolean dirty = true;
     //Render thread, during a compile test: only this extension is in the snapshot
     private static volatile Entry isolated;
     //Set when the extension code failed to compile; cleared by the next rebuild request
@@ -228,16 +239,18 @@ public final class LodShaderExtensions {
                 }
             }
             ENTRIES.add(new Entry(extension, id));
-            snapshot = null;
+            dirty = true;
         }
         Logger.info("LOD shader extension registered: " + id);
-        warnApiMismatch(extension, id);
         if (Minecraft.getInstance().level != null) {
             requestRendererRebuild("LOD shader extension " + id + " registered");
         }
     }
 
-    /** API 5 answers given by an extension that does not declare {@code targetApi() >= 5} are ignored: say so once. */
+    /**
+     * API 5 answers given by an extension that does not declare {@code targetApi() >= 5} are ignored: say so once.
+     * Render thread (from the snapshot build), since it reads build-time answers.
+     */
     private static void warnApiMismatch(LodShaderExtension extension, String id) {
         try {
             if (extension.targetApi() >= 5) {
@@ -361,7 +374,7 @@ public final class LodShaderExtensions {
             hadCode = index >= 0 && (!s.common[index].isBlank() || !s.vertex[index].isBlank()
                     || !s.fragment[index].isBlank() || !s.fog[index].isBlank());
             entry.disabledReason = reason;
-            snapshot = null;
+            dirty = true;
         }
         String message = "LOD shader extension " + entry.id + " disabled: " + reason + " (other extensions keep running)";
         if (error != null) {
@@ -391,7 +404,7 @@ public final class LodShaderExtensions {
     public static void requestRendererRebuild(String reason) {
         compileFailure = null;
         fogCompileFailure = null;
-        snapshot = null;
+        dirty = true;
         Minecraft minecraft = Minecraft.getInstance();
         minecraft.execute(() -> {
             if (minecraft.level == null || !((Object) minecraft.levelRenderer instanceof IGetVoxyRenderSystem holder)) {
@@ -413,7 +426,7 @@ public final class LodShaderExtensions {
     public static void requestShaderRebuild(String reason) {
         compileFailure = null;
         fogCompileFailure = null;
-        snapshot = null;
+        dirty = true;
         Minecraft minecraft = Minecraft.getInstance();
         minecraft.execute(() -> {
             if (minecraft.level == null || !((Object) minecraft.levelRenderer instanceof IGetVoxyRenderSystem holder)) {
@@ -427,28 +440,40 @@ public final class LodShaderExtensions {
         });
     }
 
-    /** Called when NeoVoxy starts building its LOD pipeline: the extensions' build-time answers are read again. */
+    /**
+     * Render thread, when NeoVoxy starts building its LOD renderer or pipeline: the extensions' build-time answers are
+     * read again, right away, so the mesh and model bake threads started after this see them.
+     */
     public static void beginBuild() {
-        snapshot = null;
+        dirty = true;
+        if (RenderSystem.isOnRenderThread()) {
+            snapshot();
+        }
     }
 
+    /**
+     * The extensions' build-time answers. Only the render thread reads them from the extensions (rebuilding when they
+     * may have changed); any other thread gets the last published answers and never calls an extension's getters
+     * (1.45.3, see the class comment: a GL call off the render thread aborts the process).
+     */
     private static Snapshot snapshot() {
+        if (!RenderSystem.isOnRenderThread()) {
+            return snapshot;
+        }
         Entry only = isolated;
         if (only != null) {
             return buildSnapshot(List.of(only));
         }
-        Snapshot s = snapshot;
-        if (s != null) {
-            return s;
-        }
-        synchronized (LodShaderExtensions.class) {
-            s = snapshot;
-            if (s == null) {
-                s = ENTRIES.isEmpty() ? Snapshot.EMPTY : buildSnapshot(ENTRIES);
-                snapshot = s;
+        if (dirty) {
+            synchronized (LodShaderExtensions.class) {
+                if (dirty) {
+                    //Cleared before the build: an invalidation while it runs marks it dirty again
+                    dirty = false;
+                    snapshot = ENTRIES.isEmpty() ? Snapshot.EMPTY : buildSnapshot(ENTRIES);
+                }
             }
-            return s;
         }
+        return snapshot;
     }
 
     private static Snapshot buildSnapshot(List<Entry> source) {
@@ -458,6 +483,10 @@ public final class LodShaderExtensions {
         for (Entry entry : source) {
             if (entry.disabled()) continue;
             LodShaderExtension extension = entry.extension;
+            if (!entry.warned) {
+                entry.warned = true;
+                warnApiMismatch(extension, entry.id);
+            }
             try {
                 String[] t = {nonNull(extension.glslCommon()), nonNull(extension.glslVertex()),
                         nonNull(extension.glslFragment()), nonNull(extension.glslFog())};
@@ -750,7 +779,8 @@ public final class LodShaderExtensions {
             return 0;
         }
         int bits = 0;
-        for (Entry entry : snapshot().entries) {
+        //Model bake thread: the registered list itself, not the render thread's snapshot (which may not be read yet)
+        for (Entry entry : ENTRIES) {
             if (entry.disabled()) continue;
             try {
                 bits |= entry.extension.materialBitsFor(state);

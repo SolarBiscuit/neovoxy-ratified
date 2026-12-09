@@ -11,6 +11,8 @@
 //   - After its LOD frame NeoVoxy unbinds units 0-15 (every target and the sampler), so bind before every draw.
 //   - Every call into an extension is guarded: a throw is logged once per method; after three the extension is
 //     disabled for the session. Code that fails to compile alone disables only that extension.
+//   - Threads (1.45.3): glslCommon/glslVertex/glslFragment/glslFog, requires and targetApi are read on the render
+//     thread only (they may touch GL state); the mesh and model bake threads use the render thread's last answers.
 //
 // API 5 (NeoVoxy 1.45.0): nothing changes in these shaders either. Java side: animationRefreshHz (how often an
 // animating extension needs a new still-camera LOD image), afterLodDraw / beforeComposite / afterComposite, the
