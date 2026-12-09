@@ -1,0 +1,207 @@
+//Shared by lod_composite.frag and lod_water_blend.frag: the LOD image, the vanilla depth copy, the mapping of a screen
+// pixel into the image (rotation exact, the LOD point then moved to the current camera) and the LOD fog. Uniform
+// locations are set by NormalRenderPipeline.bindCompositeUniforms for both.
+
+layout(binding = 0) uniform sampler2D lodDepthTex;
+layout(binding = 3) uniform sampler2D colourTex;
+layout(binding = 4) uniform sampler2D vanillaDepthTex;
+//1 where a LOD translucent surface drew over vanilla geometry in the band (NormalRenderPipeline.afterTranslucent)
+layout(binding = 5) uniform sampler2D translucentMask;
+
+layout(location = 1) uniform mat4 invVanillaMvp;
+layout(location = 2) uniform mat4 vanillaMvp;
+layout(location = 3) uniform mat4 imageMvp;
+layout(location = 4) uniform vec2 fogParams;
+layout(location = 5) uniform vec4 fogColour;
+layout(location = 6) uniform int fogShape;
+layout(location = 7) uniform float fogIntensity;
+layout(location = 8) uniform float fogDensity;
+layout(location = 9) uniform int linearFog;
+layout(location = 10) uniform int clipZeroToOne;
+layout(location = 11) uniform float lodDepthBias;
+layout(location = 12) uniform mat4 invImageMvp;
+layout(location = 13) uniform vec3 imageToCurrent;
+layout(location = 14) uniform float lodBoundaryFadeStart;
+layout(location = 15) uniform float lodBoundaryFadeEnd;
+layout(location = 16) uniform ivec3 cameraBlockOrigin;
+layout(location = 17) uniform vec3 cameraFraction;
+//Diagnostics (CompositeDebug): band coverage forced to 0/1 (negative = normal), and the composite view
+layout(location = 18) uniform float coverageOverride;
+layout(location = 19) uniform int compositeView;
+//Water in the band goes to vanilla and is blended after vanilla translucents (option lodWaterBlend)
+layout(location = 20) uniform int waterHandoff;
+//1 in the refresh-rate composite (the image may be older than the vanilla frame and overscanned), 0 at the current frame
+layout(location = 21) uniform int reprojected;
+//Land and leaves in the band cross-fade from vanilla to the LOD where both show the same surface (option lodLandBlend)
+layout(location = 22) uniform int landBlend;
+
+#import <voxy:util/depthutils.glsl>
+#import <voxy:util/fog.glsl>
+
+float windowToNdcDepth(float depth) {
+    return clipZeroToOne != 0 ? depth : depth * 2.0f - 1.0f;
+}
+
+float ndcToWindowDepth(float ndcDepth) {
+    return clipZeroToOne != 0 ? ndcDepth : ndcDepth * 0.5f + 0.5f;
+}
+
+//Same as setup_stencil_depth.frag
+float stableWorldDither(vec3 cameraRelativePosition, int cellsPerBlock) {
+    ivec3 cell = cameraBlockOrigin * cellsPerBlock
+            + ivec3(floor((cameraRelativePosition + cameraFraction) * float(cellsPerBlock)));
+    uint hash = uint(cell.x) * 0x8da6b343u;
+    hash ^= uint(cell.y) * 0xd8163841u;
+    hash ^= uint(cell.z) * 0xcb1ab31fu;
+    hash ^= hash >> 16u;
+    hash *= 0x7feb352du;
+    hash ^= hash >> 15u;
+    return (float(hash & 1023u) + 0.5) * (1.0 / 1024.0);
+}
+
+//Screen pixel -> LOD image: the view direction through this pixel, projected with the image's camera
+bool mapToImage(vec2 screenUv, out vec2 imageUv, out ivec2 lodTexel) {
+    vec4 farPoint = invVanillaMvp * vec4(screenUv * 2.0f - 1.0f, 1.0f, 1.0f);
+    vec4 imageClip = imageMvp * vec4(farPoint.xyz / farPoint.w, 0.0f);
+    imageUv = vec2(0.0f);
+    lodTexel = ivec2(0);
+    if (imageClip.w <= 0.0f) {
+        return false;
+    }
+    imageUv = imageClip.xy / imageClip.w * 0.5f + 0.5f;
+    if (any(lessThan(imageUv, vec2(0.0f))) || any(greaterThan(imageUv, vec2(1.0f)))) {
+        return false;
+    }
+    ivec2 lodSize = textureSize(lodDepthTex, 0);
+    lodTexel = clamp(ivec2(imageUv * vec2(lodSize)), ivec2(0), lodSize - 1);
+    return true;
+}
+
+bool lodDepthEmpty(float depth) {
+    return depth == 0.0f || depth == 1.0f;
+}
+
+//Translucent mask at the texel or any of its 8 neighbours: a stale or rotated image can put the mask edge a texel off
+// the screen pixel, which dropped band water pixels back to the dither
+bool maskNear(ivec2 texel) {
+    ivec2 lodSize = textureSize(lodDepthTex, 0);
+    for (int i = 0; i < 9; i++) {
+        ivec2 t = clamp(texel + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), lodSize - 1);
+        if (texelFetch(translucentMask, t, 0).r > 0.5f) return true;
+    }
+    return false;
+}
+
+//Camera-relative point (current camera) of a LOD texel
+vec3 imagePointAt(ivec2 texel, float depth) {
+    vec2 texelUv = (vec2(texel) + 0.5f) / vec2(textureSize(lodDepthTex, 0));
+    vec4 imagePoint = invImageMvp * vec4(texelUv * 2.0f - 1.0f, windowToNdcDepth(depth), 1.0f);
+    return imagePoint.xyz / imagePoint.w + imageToCurrent;
+}
+
+//Camera-relative vanilla surface at this screen pixel, false where vanilla has nothing
+bool vanillaSurface(vec2 screenUv, out vec3 position, out float vanillaDepth) {
+    vanillaDepth = texelFetch(vanillaDepthTex, ivec2(gl_FragCoord.xy), 0).r;
+    position = vec3(0.0f);
+    if (abs(vanillaDepth - FAR) < 1e-5) {
+        return false;
+    }
+    vec4 vanillaPoint = invVanillaMvp * vec4(screenUv * 2.0f - 1.0f, windowToNdcDepth(vanillaDepth), 1.0f);
+    position = vanillaPoint.xyz / vanillaPoint.w;
+    return true;
+}
+
+//Vanilla window depth of a LOD point, pulled towards the camera by the handoff bias plus extraBlocks
+float lodWindowDepth(vec3 point, float extraBlocks) {
+    vec3 depthPoint = point;
+    if (lodDepthBias > 0.0f) {
+        float pointDistance = max(length(point), 1.0f);
+        depthPoint *= max(1.0f - (lodDepthBias + 0.002f * pointDistance + extraBlocks) / pointDistance, 0.0f);
+    }
+    vec4 depthClip = vanillaMvp * vec4(depthPoint, 1.0f);
+    float depth = ndcToWindowDepth(depthClip.z / depthClip.w);
+    depth = REDUCTION2(FAR+CLOSER_SIGN*(2.0f/((1<<24)-1)), depth);
+    return gl_DepthRange.diff * depth + gl_DepthRange.near;
+}
+
+#ifdef VOXY_EXT_FOG
+//@VOXY_EXT_FOG
+#endif
+
+//Legacy fog distance (same reconstruction as blit_texture_depth_cutout.frag, which the fog look is tuned on)
+vec3 applyLodFog(vec3 rgb, ivec2 texel, float lodDepth) {
+    float builtIn = 1.0;
+#ifdef VOXY_EXT_FOG
+    //API 4: extension fog first, on the exact LOD point; it scales the optional built-in fog below
+    {
+        vec3 extPoint = imagePointAt(texel, lodDepth);
+        voxyExt_fog(rgb, extPoint, length(extPoint), builtIn);
+    }
+#endif
+    float intensity = linearFog != 0 ? fogIntensity : fogIntensity * clamp(builtIn, 0.0, 1.0);
+    if (intensity <= 0.0) {
+        return rgb;
+    }
+    vec2 texelUv = (vec2(texel) + 0.5f) / vec2(textureSize(lodDepthTex, 0));
+    vec4 fogView = invImageMvp * vec4(SCREEN2NDC(vec3(texelUv, lodDepth)), 1.0f);
+    vec3 fogPoint = fogView.xyz / fogView.w + imageToCurrent;
+    float dist = getFragDistance(fogShape, fogPoint.xyz);
+    float linearAmount = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 0.0001), 0.0, 1.0);
+    float fogLerp = linearFog != 0 ? linearAmount : smoothstep(0.0, 1.0, linearAmount);
+    if (fogDensity > 0.0) {
+        fogLerp = (exp(fogDensity * fogLerp) - 1.0) / (exp(fogDensity) - 1.0);
+    }
+    return mix(rgb, fogColour.rgb, clamp(fogLerp * intensity, 0.0, 1.0));
+}
+
+//Depth-aware upscale: bilinear over the 2x2 LOD texels around the sample, but only texels on the same surface as the
+// nearest one (similar distance) and with colour. Also interpolates the point (exact on planes) and reports the
+// distance spread of the taps used. Plain bilinear mixed colours across block edges and blended in empty texels
+vec4 sampleLodColour(vec2 imageUv, float lodDistance, bool requireMask, inout vec3 point, out float tapSpread) {
+    ivec2 lodSize = textureSize(lodDepthTex, 0);
+    vec2 texelPos = imageUv * vec2(lodSize) - 0.5f;
+    ivec2 baseTexel = ivec2(floor(texelPos));
+    vec2 frac = texelPos - vec2(baseTexel);
+    float tolerance = 0.5f + lodDistance * 0.02f;
+    //1.44.4: only taps of the same kind of texel as the nearest one: water over LOD seabed (alpha 1) and water over
+    // nothing (a scalar alpha) averaged and then un-premultiplied gave pale water along the hand-over on refresh-rate
+    // frames (the overscanned image is always resampled there)
+    ivec2 nearestTexel = clamp(ivec2(floor(texelPos + 0.5f)), ivec2(0), lodSize - 1);
+    float nearestAlpha = texelFetch(colourTex, nearestTexel, 0).a;
+    vec4 accum = vec4(0.0f);
+    vec3 pointAccum = vec3(0.0f);
+    float weightSum = 0.0f;
+    float minTapDistance = 1e30f;
+    float maxTapDistance = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        ivec2 offset = ivec2(i & 1, i >> 1);
+        ivec2 texel = clamp(baseTexel + offset, ivec2(0), lodSize - 1);
+        float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
+        if (lodDepthEmpty(tapDepth)) continue;
+        vec4 tapColour = texelFetch(colourTex, texel, 0);
+        if (tapColour.a <= 0.0f) continue;
+        if (nearestAlpha > 0.0f && abs(tapColour.a - nearestAlpha) > 0.2f) continue;
+        if (requireMask && texelFetch(translucentMask, texel, 0).r < 0.5f) continue;
+        vec3 tapPoint = imagePointAt(texel, tapDepth);
+        float tapDistance = length(tapPoint);
+        if (abs(tapDistance - lodDistance) > tolerance) continue;
+        float w = (offset.x == 1 ? frac.x : 1.0f - frac.x) * (offset.y == 1 ? frac.y : 1.0f - frac.y);
+        accum += tapColour * w;
+        pointAccum += tapPoint * w;
+        weightSum += w;
+        minTapDistance = min(minTapDistance, tapDistance);
+        maxTapDistance = max(maxTapDistance, tapDistance);
+    }
+    tapSpread = 0.0f;
+    if (weightSum <= 1e-4f) {
+        return vec4(0.0f);
+    }
+    tapSpread = max(maxTapDistance - minTapDistance, 0.0f);
+    //Interpolated depth only on one surface: across leaf layers it averaged depths that belong to none of them
+    if (tapSpread <= 1.0f) {
+        point = pointAccum / weightSum;
+    } else {
+        tapSpread = 0.0f;
+    }
+    return accum / weightSum;
+}
