@@ -402,21 +402,18 @@ public class AsyncNodeManager {
         this.updateGeometryStall();
 
         if (this.workCounter.addAndGet(-workDone) < 0) {
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                throw new RuntimeException(e);
-            }
-            //Due to synchronization "issues", wait a millis (give up this time slice)
-            if (this.workCounter.get() < 0) {
-                Logger.error("Work counter less than zero, hope it fixes itself...");
-                //return;
+            //1.47.0: work is counted before it is queued, so this cannot happen. It used to (an item polled between its
+            // add and its count) and slept a whole second here, stalling LOD streaming. Clamp and go on
+            this.workCounter.updateAndGet(v -> Math.max(v, 0));
+            if (!this.negativeWorkLogged) {
+                this.negativeWorkLogged = true;
+                Logger.error("Node manager work counter went negative; clamped to 0");
             }
         }
 
         if (workDone == 0) {//Nothing happened, usually built sections are queued but blocked on geometry capacity
             //The work counter stays above zero while sections are blocked, so without this the loop would spin at 100% cpu
-            // (and contend the tln lock with the render thread). Must be a timed park as addWork only unparks on 0->1
+            // (and contend the tln lock with the render thread). Must be a timed park as signalWork only unparks on 0->1
             LockSupport.parkNanos(2_000_000L);
             return;
         }
@@ -752,14 +749,18 @@ public class AsyncNodeManager {
     private final LongOpenHashSet tlnAdd = new LongOpenHashSet();
     private final LongOpenHashSet tlnRem = new LongOpenHashSet();
 
-    private void addWork() {
+    private boolean negativeWorkLogged;//Worker thread only
+
+    //After the item is queued. The count was taken before it (getAndIncrement), so the worker can never process an item
+    // that is not counted yet; seeing a count without an item only costs it one short timed park
+    private void signalWork(int previousCount) {
         if (!this.running) {
             if (this.uncaughtException != null) {
                 throw new RuntimeException(this.uncaughtException);//Propagate internal exception
             }
             return;//Stopping, the submitter has already reclaimed (or stop() drained) what it enqueued
         }
-        if (this.workCounter.getAndIncrement() == 0) {
+        if (previousCount <= 0) {
             LockSupport.unpark(this.thread);
         }
     }
@@ -768,11 +769,13 @@ public class AsyncNodeManager {
     // concurrently), so after adding recheck and pull the item back out if the drain in stop() may have missed it.
     // Exactly one of the drain's poll and this remove can take the item
     private <T> void enqueue(ConcurrentLinkedDeque<T> queue, T item, Consumer<T> reclaim) {
+        int previous = this.workCounter.getAndIncrement();
         queue.add(item);
         if (!this.running && queue.removeLastOccurrence(item)) {
+            this.workCounter.decrementAndGet();
             reclaim.accept(item);
         }
-        this.addWork();
+        this.signalWork(previous);
     }
 
     public void submitRequestBatch(MemoryBuffer batch) {//Only called from render thread
@@ -813,8 +816,9 @@ public class AsyncNodeManager {
     /** Runs {@code task} on the node-manager thread with the node tree; false when the manager is not running. */
     public boolean submitDiagnostic(java.util.function.Consumer<NodeManager> task) {
         if (!this.running) return false;
+        int previous = this.workCounter.getAndIncrement();
         this.diagnosticQueue.add(task);
-        this.addWork();
+        this.signalWork(previous);
         return true;
     }
 

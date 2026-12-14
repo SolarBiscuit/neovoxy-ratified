@@ -1,6 +1,7 @@
 package me.cortex.voxy.client.core.model;
 
 
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import me.cortex.voxy.client.VoxyClient;
 import me.cortex.voxy.common.Logger;
@@ -84,21 +85,61 @@ public class ModelBakerySubsystem {
     //This is on this side only and done like this as only worker threads call this code
     private final ReentrantLock seenIdsLock = new ReentrantLock();
     private final ReentrantLock enqueueLock = new ReentrantLock();
-    private final IntOpenHashSet seenIds = new IntOpenHashSet(6000);//TODO: move to a lock free concurrent hashmap
+    private final Int2IntOpenHashMap seenIds = new Int2IntOpenHashMap(6000);//Block id -> how many ids were requested before it
+    {
+        this.seenIds.defaultReturnValue(-1);
+    }
+
+    /**
+     * The id among {@code ids} that was requested last, or {@code fallback}. Models bake in request order, so once it has
+     * its model the others (almost always) do too, and a mesh missing many models is retried once instead of once per model.
+     */
+    public int lastRequested(IntOpenHashSet ids, int fallback) {
+        this.seenIdsLock.lock();
+        try {
+            int last = fallback;
+            int order = this.seenIds.get(fallback);
+            for (var iterator = ids.iterator(); iterator.hasNext(); ) {
+                int id = iterator.nextInt();
+                int requested = this.seenIds.get(id);
+                if (requested > order) {
+                    order = requested;
+                    last = id;
+                }
+            }
+            return last;
+        } finally {
+            this.seenIdsLock.unlock();
+        }
+    }
+
     public void requestBlockBake(int blockId) {
         if (this.mapper.getBlockStateCount() <= blockId) {
             Logger.error("Error, got bakeing request for out of range state id. StateId: " + blockId + " max id: " + this.mapper.getBlockStateCount(), new Exception());
             return;
         }
         this.seenIdsLock.lock();
-        if (!this.seenIds.add(blockId)) {
+        try {
+            if (this.seenIds.putIfAbsent(blockId, this.seenIds.size()) != -1) {
+                return;
+            }
+        } finally {
             this.seenIdsLock.unlock();
-            return;
         }
-        this.seenIdsLock.unlock();
+        //1.47.0: released on every path; an exception here (a modded state) left the lock held and blocked every mesh worker.
+        // The block then gets the empty model, like one whose bake throws, so the meshes waiting on it can finish
+        Throwable failure = null;
         this.enqueueLock.lock();
-        this.factory.addEntry(blockId);
-        this.enqueueLock.unlock();
+        try {
+            this.factory.addEntry(blockId);
+        } catch (RuntimeException | LinkageError e) {
+            failure = e;
+        } finally {
+            this.enqueueLock.unlock();
+        }
+        if (failure != null) {
+            this.factory.handleFailedEntry(blockId, failure);
+        }
         LockSupport.unpark(this.processingThread);
     }
 
@@ -116,7 +157,7 @@ public class ModelBakerySubsystem {
     }
 
     public boolean areQueuesEmpty() {
-        return this.factory.getInflightCount() == 0;
+        return this.factory.areQueuesEmpty();//Every frame: no queue counting
     }
 
     public int getProcessingCount() {

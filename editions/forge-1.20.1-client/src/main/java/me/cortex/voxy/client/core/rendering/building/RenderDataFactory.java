@@ -436,7 +436,17 @@ public class RenderDataFactory {
 
     private static final int[] BLEND_FACE_OFFSETS = {1, -1, 32, -32, 1024, -1024};
 
+    //1.47.0: the grass/leaf and the water blend both ask; scanned (32768 voxels) once per mesh. 0 not computed, 1 yes, 2 no
+    private int singleBiomeState;
+
     private boolean isSingleBiome(long[] raw, int neighborMask, boolean neighborsLoaded) {
+        if (this.singleBiomeState == 0) {
+            this.singleBiomeState = this.computeSingleBiome(raw, neighborMask, neighborsLoaded) ? 1 : 2;
+        }
+        return this.singleBiomeState == 1;
+    }
+
+    private boolean computeSingleBiome(long[] raw, int neighborMask, boolean neighborsLoaded) {
         int biome = -1;
         for (long sample : raw) {
             if (Mapper.isAir(sample)) continue;
@@ -2362,11 +2372,49 @@ public class RenderDataFactory {
         }
     }
 
+    //Payload of a top whose four corners sit at a full source's surface height (8/9, code 6)
+    private static final int FLAT_SOURCE_TOP = 6 | (6 << 3) | (6 << 6) | (6 << 9);
+    //An extension that shades water moves the 1x1 shaped tops near the hand-over (Torrente's LOD waves), which only
+    // reaches the levels drawn there
+    private static final int FIRST_LEVEL_WITHOUT_WATER_WAVES = 3;
+
+    private boolean mergeFluidTops;
+    private boolean mergeNearFluidTops;
+    private final long[] fluidTopRow = new long[32];
+
+    /**
+     * 1.47.0: greedy-merge flat fluid surfaces (an ocean section drew 1024 quads, merged it is 4).
+     * {@code nearToo} false keeps the levels near the hand-over one quad per voxel.
+     */
+    public void setFluidTopMerging(boolean enabled, boolean nearToo) {
+        this.mergeFluidTops = enabled;
+        this.mergeNearFluidTops = nearToo;
+    }
+
+    /**
+     * True when the shader draws this top at the same height without its corner heights (a merged quad cannot carry them):
+     * coarse water always (quad_util puts all four corners on the fluid datum or the model's height), anything else
+     * only when every corner is at the model's own height.
+     */
+    private boolean isMergeableFluidTop(int kind, int payload, long quad) {
+        int modelId = (int) ((quad >>> 26) & 0xFFFF);
+        if (this.sectionLvl == 0 && (this.modelMan.getExtMaterial(modelId) & LodShaderExtensions.MATERIAL_UNMERGED) != 0) {
+            return false;
+        }
+        if (kind == 1 && this.sectionLvl > 0) return true;
+        return payload == FLAT_SOURCE_TOP
+                && ModelQueries.fluidHeight(this.modelMan.getModelMetadataFromClientId(modelId)) == 8;
+    }
+
     private void generateDirectFluidTops() {
         this.blockMesher.axis = 0;
         this.blockMesher.doAuxiliaryFaceOffset = true;
+        final boolean merge = this.mergeFluidTops
+                && (this.mergeNearFluidTops || this.sectionLvl >= FIRST_LEVEL_WITHOUT_WATER_WAVES);
         for (int y = 0; y < 32; y++) {
+            this.blockMesher.auxiliaryPosition = y;
             for (int z = 0; z < 32; z++) {
+                int mergeable = 0;//Cells of this row for the merging mesher, their quads in fluidTopRow
                 //Only voxels holding fluid can have a fluid top
                 int row = this.fluidMasks[y * 32 + z];
                 while (row != 0) {
@@ -2396,10 +2444,18 @@ public class RenderDataFactory {
                     long quad = above >= 0
                             ? makeDirectFluidFace(index, above, 1, 0, payload)
                             : makeDirectFluidTop(index, aboveRaw, payload);
-                    this.blockMesher.auxiliaryPosition = y;
-                    this.blockMesher.emitShapedFluidQuad(x, z, payload, quad);
+                    if (merge && this.isMergeableFluidTop(kind, payload, quad)) {
+                        //Bits 42..45 are the shape flag; without them the size bits are a size again. What is left (model,
+                        // light, biome or water palette index) must be equal for two cells to merge
+                        mergeable |= 1 << x;
+                        this.fluidTopRow[x] = quad & ~(0xFL << 42);
+                    } else {
+                        this.blockMesher.emitShapedFluidQuad(x, z, payload, quad);
+                    }
                 }
+                if (merge) this.blockMesher.putRow(mergeable, this.fluidTopRow);
             }
+            if (merge) this.blockMesher.finish();
         }
     }
 
@@ -2776,6 +2832,7 @@ public class RenderDataFactory {
         this.leafAoEnabled = net.minecraft.client.Minecraft.getInstance().options.ambientOcclusion().get();
 
         try {
+            this.singleBiomeState = 0;
             this.applyBiomeBlend(section._unsafeGetRawDataArray(), neighborMsk, CHECK_NEIGHBOR_FACE_OCCLUSION, section.lvl);
             this.applyWaterBlend(section._unsafeGetRawDataArray(), neighborMsk, CHECK_NEIGHBOR_FACE_OCCLUSION, section.lvl);
             this.generateYZFaces();

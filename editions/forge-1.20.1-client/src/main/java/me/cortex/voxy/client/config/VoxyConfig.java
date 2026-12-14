@@ -124,6 +124,7 @@ public class VoxyConfig
     //GPU efficiency (docs/GPU-EFFICIENCY-AUDIT-1.20.1.md)
     public boolean reuseLodImageWhenStill = true;//redraw only the composite while nothing changes
     public boolean capLodDetailAt1080p = true;//above 1080p the quality threshold keeps the 1080p screen fraction
+    public boolean mergeLodWater = true;//1.47.0: flat LOD water drawn as merged quads instead of one quad per voxel
     public float lodGpuBudgetMs = 4.0f;//LOD pipeline GPU ms per frame before precision is coarsened at runtime, 0 = off
     public int lodRefreshRate = 0;//full LOD renders per second, reprojected in between; 0 = every frame
     public boolean caveCulling = false;//mesh unlit covered cave air as solid

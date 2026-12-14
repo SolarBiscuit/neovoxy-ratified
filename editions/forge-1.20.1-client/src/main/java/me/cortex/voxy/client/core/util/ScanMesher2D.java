@@ -141,6 +141,22 @@ public abstract class ScanMesher2D {
 
     }
 
+    /**
+     * One whole row: {@code data[x]} where bit x of {@code cells} is set, nothing elsewhere. Call at a row start, for each
+     * of the layer's rows in order, then {@link #finish()}. Set cells must not be 0.
+     */
+    public final void putRow(int cells, long[] data) {
+        int next = 0;
+        while (cells != 0) {
+            int x = Integer.numberOfTrailingZeros(cells);
+            cells &= cells - 1;
+            this.skip(x - next);
+            this.putNext0(data[x]);
+            next = x + 1;
+        }
+        this.skip(32 - next);
+    }
+
     public final void reset() {
         this.rowBitset = 0;
         this.currentSum = 0;

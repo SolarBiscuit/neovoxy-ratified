@@ -128,7 +128,7 @@ public class WorldUpdater {
             lvl0.release();
             if (!fresh) return;
         }
-        synchronized (into.seedLock) {
+        synchronized (into.seedLock(section.x >> (MAX_LOD_LAYER + 1), section.y >> (MAX_LOD_LAYER + 1), section.z >> (MAX_LOD_LAYER + 1))) {
             seedFreshPath(into, section);
         }
     }

@@ -85,6 +85,14 @@ void main() {
         discard;
     }
     float lodAlpha = clamp(lod.a, 0.0f, 1.0f);
+    //1.46.1: LOD water with no LOD seabed under it in the image (alpha < 1) is only an approximation here: the image keeps
+    // a scalar alpha, not the per-channel transmittance of shaded water (Torrente's dual-source keep), so the vanilla
+    // seabed below came through untinted and pale. Vanilla draws its own water out to the chunk edge and it is right
+    // at this pixel, so it is kept. Debug view: red where this happens
+    bool noSeabed = lodAlpha < 0.98f;
+    if (noSeabed && compositeView == 0) {
+        discard;
+    }
     vec3 lodRgb = applyLodFog(lod.rgb, lodAlpha, point);
     //Opaque LOD result: the LOD water over what lies under the vanilla water at this pixel
     vec3 under = texelFetch(underWaterColour, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -94,6 +102,7 @@ void main() {
     gl_FragDepth = lodWindowDepth(point, 0.4f + 0.002f * lodDistance + 0.5f * tapSpread);
     colour = vec4(lodFull * coverage, coverage);
     if (compositeView != 0) {
-        colour = vec4(mix(vec3(0.0f, 0.2f, 1.0f), vec3(1.0f, 0.5f, 0.0f), coverage), 1.0f);
+        colour = noSeabed ? vec4(1.0f, 0.0f, 0.0f, 1.0f)
+                : vec4(mix(vec3(0.0f, 0.2f, 1.0f), vec3(1.0f, 0.5f, 0.0f), coverage), 1.0f);
     }
 }

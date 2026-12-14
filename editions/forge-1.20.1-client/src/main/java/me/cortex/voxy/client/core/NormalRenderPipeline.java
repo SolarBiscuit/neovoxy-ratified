@@ -200,8 +200,9 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         float[] fogColor = vrs != null ? vrs.getCapturedFogColor() : RenderSystem.getShaderFogColor();
         boolean requiredFog = vrs != null && vrs.isCapturedFogRequired();
         //1.45.1: another mod closed the terrain fog in: the LODs fog exactly like the vanilla terrain (its start and
-        // end, linear, full strength), whatever NeoVoxy's own optional fog settings are. Extensions can still scale it
-        // through builtIn (not required fog), so a haze provider that takes over the LOD fog does not fog twice
+        // end, linear, full strength), whatever NeoVoxy's own optional fog settings are. 1.46.1: extensions can no longer
+        // scale it through builtIn (the vanilla terrain keeps it too), and a mild close-in never gets here: MixinFogRenderer
+        // releases it (biome fog is clear air)
         boolean closedInFog = !requiredFog && vrs != null && vrs.isCapturedFogClosedIn();
 
         boolean optionalFog = VoxyConfig.CONFIG.useEnvironmentalFog && VoxyConfig.CONFIG.fogIntensity > 0.0f;
@@ -219,7 +220,10 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glUniform1i(6, RenderSystem.getShaderFogShape().getIndex());
             glUniform1f(7, exact ? 1.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogIntensity)));
             glUniform1f(8, exact ? 0.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogDensity)));
-            glUniform1i(9, requiredFog ? 1 : 0);
+            //1.46.1: linearFog for every exact fog, closed-in included: linear like vanilla's, and the shaders let no
+            // extension scale it away (builtIn). A haze provider that owns the LOD fog switched a closed-in fog off on the
+            // LODs only, while vanilla terrain kept it: a fog-coloured ring at the hand-over
+            glUniform1i(9, exact ? 1 : 0);
             //1.46.0: vanilla's own fog (required or closed in) at the LODs' true distance, as on the vanilla terrain
             if (blit.hasUniform(23)) glUniform1i(23, exact ? 1 : 0);
         } else {

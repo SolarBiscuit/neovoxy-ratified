@@ -78,8 +78,9 @@ uint extractFace(ivec2 quad) {
 }
 
 uint extractStateId(ivec2 quad) {
-    //Eu32(quad, 20, 26);
-    return Eu32v(quad, 6, 26)|(Eu32v(quad, 14, 32)<<6);
+    //16 bits at 26, like the 64 bit path: 6 in the low word, 10 in the high one. Bits 42..45 are fluid shape / blend
+    // index bits; reading 14 bits here put them into the model id (wrong models, reads past the model buffer)
+    return Eu32v(quad, 6, 26)|(Eu32v(quad, 10, 32)<<6);
 }
 
 uint extractBiomeId(ivec2 quad) {

@@ -202,11 +202,19 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         return this.drewMoving;
     }
 
+    //Blocks a train's bogeys can reach past its carriage's own bounds
+    private static final float BOGEY_CULL_MARGIN = 8.0f;
+
     @Override
-    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+    public boolean prepare(Viewport<?> viewport) {
         this.drewMoving = false;
         var mc = Minecraft.getInstance();
-        if (mc.level == null || !mc.level.dimension().equals(this.dimension) || this.snapshots.isEmpty()) return;
+        return mc.level != null && !this.snapshots.isEmpty() && mc.level.dimension().equals(this.dimension);
+    }
+
+    @Override
+    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+        var mc = Minecraft.getInstance();
         double vanilla = Math.max(16.0, mc.options.getEffectiveRenderDistance() * 16.0);
         double vanillaSq = vanilla * vanilla;
         boolean bound = false;
@@ -264,6 +272,9 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
                     && !entity.isRemoved()
                     && (!(entity instanceof CarriageContraptionEntity carriage) || carriage.validForRender);
             if (liveOwns && distanceSq < vanillaSq || distanceSq > max * max) continue;
+            //After drewMoving: a mover off screen may come into view, so the image still has to follow it
+            if (me.cortex.voxy.client.compat.distant.DistantCulling.meshOutside(viewport, snapshot.mesh, local,
+                    dx, dy, dz, snapshot.train ? BOGEY_CULL_MARGIN : 0.0f)) continue;
             if (!bound) {
                 DistantBlockShader.get(pipeline, true).bind();
                 DistantBlockShader.bindTextures();

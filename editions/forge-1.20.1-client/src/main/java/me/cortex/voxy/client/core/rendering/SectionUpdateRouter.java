@@ -85,38 +85,41 @@ public class SectionUpdateRouter implements ISectionWatcher {
         var set = this.slices[idx];
         var lock = this.locks[idx];
 
-        long stamp = lock.readLock();
-
-        byte current = set.getOrDefault(position, (byte)0);
-        if (current == 0) {
-            throw new IllegalStateException("Section pos not in map " + WorldEngine.pprintPos(position));
-        }
+        //1.47.0: unlocked on the throwing paths too, a lock left held blocked this slice for every later watch and update
         boolean removed = false;
-        if ((current&types) != 0) {//Was change
-            long ws = lock.tryConvertToWriteLock(stamp);
-            if (ws == 0) {//failed to get write lock, need to unlock, get write, then redo
-                lock.unlockRead(stamp);
-                stamp = lock.writeLock();
-
-                current = set.getOrDefault(position, (byte)0);
-                if (current == 0) {
-                    throw new IllegalStateException("Section pos not in map " + WorldEngine.pprintPos(position));
-                }
-            } else {
-                stamp = ws;
+        long stamp = lock.readLock();
+        try {
+            byte current = set.getOrDefault(position, (byte)0);
+            if (current == 0) {
+                throw new IllegalStateException("Section pos not in map " + WorldEngine.pprintPos(position));
             }
+            if ((current&types) != 0) {//Was change
+                long ws = lock.tryConvertToWriteLock(stamp);
+                if (ws == 0) {//failed to get write lock, need to unlock, get write, then redo
+                    lock.unlockRead(stamp);
+                    stamp = lock.writeLock();
 
-            if ((current&types) != 0) {
-                current &= (byte) ~types;
-                if (current == 0) {
-                    set.remove(position);
-                    removed = true;
+                    current = set.getOrDefault(position, (byte)0);
+                    if (current == 0) {
+                        throw new IllegalStateException("Section pos not in map " + WorldEngine.pprintPos(position));
+                    }
                 } else {
-                    set.put(position, current);
+                    stamp = ws;
+                }
+
+                if ((current&types) != 0) {
+                    current &= (byte) ~types;
+                    if (current == 0) {
+                        set.remove(position);
+                        removed = true;
+                    } else {
+                        set.put(position, current);
+                    }
                 }
             }
+        } finally {
+            lock.unlock(stamp);
         }
-        lock.unlock(stamp);
         return removed;
     }
 

@@ -160,8 +160,26 @@ tasks.register('verifyLightDecode', JavaExec) {
     mainClass = 'me.cortex.voxy.common.voxelization.LightDecodeVerification'
 }
 
+// 1.47.0: water top merging covers exactly the same cells, parked meshes are never lost, the semaphore stand-in forwards
+// every permit operation
+tasks.register('verifyMeshing', JavaExec) {
+    group = 'verification'
+    description = 'Verifies fluid top merging, the mesh wait list and the semaphore impersonator'
+    dependsOn tasks.named('verificationClasses')
+    classpath = sourceSets.verification.runtimeClasspath
+    mainClass = 'me.cortex.voxy.client.core.rendering.building.MeshingVerification'
+}
+
+tasks.register('verifyCulling', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the distant mesh culling never rejects anything that is on screen'
+    dependsOn tasks.named('verificationClasses')
+    classpath = sourceSets.verification.runtimeClasspath
+    mainClass = 'me.cortex.voxy.client.compat.distant.CullingVerification'
+}
+
 tasks.named('check') {
-    dependsOn tasks.named('verifyLightDecode')
+    dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling')
 }
 
 tasks.withType(JavaCompile).configureEach {

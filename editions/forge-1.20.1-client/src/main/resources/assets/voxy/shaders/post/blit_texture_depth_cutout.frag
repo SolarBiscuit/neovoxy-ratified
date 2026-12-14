@@ -91,7 +91,8 @@ void main() {
         colour.rgb = straight * colour.a;
     }
     #endif
-    //Vanilla's required fog (linearFog 1) always applies; extensions only scale the optional fog
+    //Vanilla's own fog (linearFog 1: required, or closed in by another mod, 1.46.1) always applies; extensions only scale
+    // the optional fog
     float intensity = linearFog != 0 ? fogIntensity : fogIntensity * clamp(builtIn, 0.0, 1.0);
     if (intensity > 0.0){
         //1.46.0: the exact point. NeoVoxy's optional fog keeps its legacy distance, which was the pre-1.40.3 reconstruction

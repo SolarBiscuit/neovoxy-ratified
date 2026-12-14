@@ -205,8 +205,11 @@ public class HierarchicalOcclusionTraverser {
         }
     }
 
+    private static final int UNIFORM_BYTES = 240;//Exactly what uploadUniform writes (checked at its end)
+
     private void uploadUniform(Viewport<?> viewport) {
-        long ptr = UploadStream.INSTANCE.upload(this.uniformBuffer, 0, 1024);
+        final long start = UploadStream.INSTANCE.upload(this.uniformBuffer, 0, UNIFORM_BYTES);
+        long ptr = start;
 
         viewport.MVP.getToAddress(ptr); ptr += 4*4*4;
 
@@ -277,6 +280,9 @@ public class HierarchicalOcclusionTraverser {
         MemoryUtil.memPutFloat(ptr, 0); ptr += 4;
         MemoryUtil.memPutFloat(ptr, 0); ptr += 4;
 
+        if (ptr - start != UNIFORM_BYTES) {
+            throw new IllegalStateException("UNIFORM_BYTES must be " + (ptr - start));
+        }
     }
 
     private void bindings(Viewport<?> viewport) {
@@ -375,7 +381,6 @@ public class HierarchicalOcclusionTraverser {
             //for some reason amd driver loves spitting out errors when its 0 (even tho it should just ignore it afak) so we do it ourselves
             glDispatchCompute(firstDispatchSize, 1,1);
         }
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT|GL_COMMAND_BARRIER_BIT);
 
         //Dispatch max iterations
         for (int iter = 1; iter < MAX_ITERATIONS; iter++) {
@@ -385,9 +390,9 @@ public class HierarchicalOcclusionTraverser {
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, NODE_QUEUE_SOURCE_BINDING, ((iter & 1) == 0 ? this.scratchQueueA : this.scratchQueueB).id);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, NODE_QUEUE_SINK_BINDING, ((iter & 1) == 0 ? this.scratchQueueB : this.scratchQueueA).id);
 
+            //Makes the previous iteration's (or the first dispatch's) queue and indirect arguments visible
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
-            //Dispatch and barrier
             glDispatchComputeIndirect(iter * 4 * 4);
         }
 

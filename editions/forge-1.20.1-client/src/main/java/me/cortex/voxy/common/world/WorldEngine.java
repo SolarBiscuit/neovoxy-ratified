@@ -46,9 +46,23 @@ public final class WorldEngine {
 
     public final @Nullable VoxyInstance instanceIn;
     private final AtomicInteger refCount = new AtomicInteger();
-    //WorldUpdater.seedFreshSections: one seeding at a time per world, so two ingest workers never split the seeding
-    // of a shared fresh coarse section between them (one took its fresh flag, the other copied it while still air)
-    final Object seedLock = new Object();
+    //WorldUpdater.seedFreshSections: one seeding at a time per top level section, so two ingest workers never split the
+    // seeding of a shared fresh coarse section between them (one took its fresh flag, the other copied it while still air).
+    // 1.47.0: striped. A path stays inside its top level section, so paths under different ones share nothing, and one
+    // lock made every ingest worker wait for one worker's storage reads in new terrain
+    private final Object[] seedLocks = new Object[64];
+    {
+        for (int i = 0; i < this.seedLocks.length; i++) {
+            this.seedLocks[i] = new Object();
+        }
+    }
+
+    /** x, y, z: position of the {@link #MAX_LOD_LAYER} section. */
+    Object seedLock(int x, int y, int z) {
+        int hash = (x * 31 + z) * 31 + y;
+        hash ^= hash >>> 16;
+        return this.seedLocks[(hash ^ (hash >>> 6)) & (this.seedLocks.length - 1)];
+    }
     //Ref count value while the world is being checked/freed by the idle cleaner, acquireRef cannot succeed while in this state
     private static final int FREEING_REF_COUNT = Integer.MIN_VALUE;
     //Terminal: the world was freed, no ref can ever be taken again

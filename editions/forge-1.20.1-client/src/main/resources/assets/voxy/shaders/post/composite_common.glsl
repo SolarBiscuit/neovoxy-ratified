@@ -152,6 +152,8 @@ vec3 applyLodFog(vec3 rgb, float alpha, vec3 point) {
         rgb = straight * alpha;
     }
 #endif
+    //linearFog 1: vanilla's own fog (required, or closed in, 1.46.1), applied like on the vanilla terrain; extensions
+    // (builtIn) only scale NeoVoxy's optional fog
     float intensity = linearFog != 0 ? fogIntensity : fogIntensity * clamp(builtIn, 0.0, 1.0);
     if (intensity <= 0.0) {
         return rgb;

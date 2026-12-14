@@ -527,10 +527,11 @@ vec3 getQuadCornerPoint(in QuadData quad, uint cornerId) {
 
 vec3 applyWorldCurvature(vec3 point) {
     float radius = worldCurveData.x;
+    if (radius <= 0.0) return point;//Off (the default): no distance to compute
     vec2 delta = point.xz - cameraSubPos.xz;
     float distanceFromCamera = length(delta);
     float curvedDistance = distanceFromCamera - worldCurveData.y;
-    if (radius <= 0.0 || curvedDistance <= 0.0) return point;
+    if (curvedDistance <= 0.0) return point;
     float localRadius = max(radius + point.y, 1.0);
     float angle = curvedDistance / localRadius;
     point.y += (cos(angle) - 1.0) * localRadius;

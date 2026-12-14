@@ -153,6 +153,27 @@ public class VoxyRenderSystem {
     /** The captured terrain fog was closed in by another mod (see {@link #setCapturedFog(float, float, float[], boolean, boolean)}). */
     public boolean isCapturedFogClosedIn() { return this.capturedFogClosedIn; }
 
+    //1.46.1: how far another mod closed the terrain fog in (its end / vanilla's view distance, 1 = not at all) and how
+    // much of that close-in MixinFogRenderer released because it is mild (0 = honoured exactly, 1 = clear air)
+    private float capturedCloseIn = 1.0f;
+    private float capturedCloseInRelease = 1.0f;
+
+    public void setCapturedCloseIn(float closeIn, float release) {
+        this.capturedCloseIn = closeIn;
+        this.capturedCloseInRelease = release;
+    }
+
+    /** F3: which fog the LODs get this frame. */
+    public String capturedFogMode() {
+        if (this.capturedFogRequired) return "required (vanilla)";
+        if (this.capturedFogClosedIn) {
+            return String.format("closed in x%.2f, released %.0f%%, same fog on LODs", this.capturedCloseIn,
+                    this.capturedCloseInRelease * 100.0f);
+        }
+        if (this.capturedCloseIn < 0.999f) return String.format("closed in x%.2f, mild: clear air", this.capturedCloseIn);
+        return "clear air";
+    }
+
     /**
      * Unbinds texture units 0-15 after a LOD pass: NeoVoxy's 0-7 and the extensions' 8-15 (1.45.1: units 12-15 and
      * non-2D targets stayed bound, so Lumis's 3D volumes leaked into other mods' draws). Raw, every target and the
@@ -355,6 +376,9 @@ public class VoxyRenderSystem {
             for (long pos : sections) {
                 this.chunkBoundRenderer.addSection(pos);
             }
+        }
+        if (this.renderGen.updateWaterMerging()) {
+            this.nodeManager.remeshAll();
         }
         this.shaderPassReady = true;
         Logger.info("Rebuilt Voxy shader pipeline as " + this.pipeline.getClass().getSimpleName());
@@ -1026,6 +1050,7 @@ public class VoxyRenderSystem {
             debug.add("Extra time: " + TimingStatistics.A.pVal() + ", " + TimingStatistics.B.pVal() + ", " + TimingStatistics.C.pVal() + ", " + TimingStatistics.D.pVal());
             debug.add("Extra 2 time: " + TimingStatistics.E.pVal() + ", " + TimingStatistics.F.pVal() + ", " + TimingStatistics.G.pVal() + ", " + TimingStatistics.H.pVal() + ", " + TimingStatistics.I.pVal());
         }
+        debug.add("Voxy fog: " + this.capturedFogMode());
         debug.add(GPUTiming.INSTANCE.getDebug());
         String budgetLine = me.cortex.voxy.client.core.rendering.LodGpuBudget.debugLine();
         if (budgetLine != null) debug.add(budgetLine);

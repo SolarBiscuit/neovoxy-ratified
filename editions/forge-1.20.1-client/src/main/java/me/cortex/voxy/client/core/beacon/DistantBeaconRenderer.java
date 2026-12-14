@@ -3,6 +3,7 @@ package me.cortex.voxy.client.core.beacon;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import me.cortex.voxy.client.compat.LodPipelineHooks;
 import me.cortex.voxy.client.compat.distant.DistantBeamShader;
+import me.cortex.voxy.client.compat.distant.DistantCulling;
 import me.cortex.voxy.client.compat.distant.DistantMesh;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
@@ -111,44 +112,53 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
         this.level = null;
     }
 
+    private final List<Beam> visible = new ArrayList<>();
+
     @Override
-    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+    public boolean prepare(Viewport<?> viewport) {
+        this.visible.clear();
         var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.level != this.level || !VoxyConfig.CONFIG.distantBeacons) return;
+        if (this.beams.isEmpty() || mc.level == null || mc.level != this.level || !VoxyConfig.CONFIG.distantBeacons) return false;
         double vanilla = Math.min(256.0, mc.options.getEffectiveRenderDistance() * 16.0);
         double min = Math.max(16.0, vanilla - 8.0), minSq = min * min;
         double max = VoxyConfig.CONFIG.distantBeaconMaxChunks == 0
                 ? VoxyConfig.CONFIG.getLodRenderDistanceBlocks()
                 : VoxyConfig.CONFIG.distantBeaconMaxChunks * 16.0;
         double maxSq = max * max;
-        boolean bound = false;
-        Matrix4f transform = new Matrix4f();
-        pipeline.setupAndBindOpaque(viewport);
         for (Beam beam : this.beams.values()) {
             double dx = beam.x + 0.5 - viewport.cameraX;
             double dy = beam.y - viewport.cameraY;
             double dz = beam.z + 0.5 - viewport.cameraZ;
             double distanceSq = dx * dx + dz * dz;
-            if (distanceSq < minSq || distanceSq > maxSq || beam.mesh == null) continue;
-            if (!bound) {
-                DistantBeamShader.get().bind();
-                DistantBeamShader.bindTextures(BeaconRenderer.BEAM_LOCATION);
-                glEnable(GL_DEPTH_TEST);
-                glDepthFunc(depthFunc);
-                glDepthMask(false);
-                glDisable(GL_CULL_FACE);
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-                bound = true;
-            }
-            transform.set(viewport.MVP).translate((float) dx, (float) dy, (float) dz);
+            if (distanceSq < minSq || distanceSq > maxSq || beam.mesh == null
+                    || DistantCulling.meshOutside(viewport, beam.mesh, dx, dy, dz)) continue;
+            this.visible.add(beam);
+        }
+        return !this.visible.isEmpty();
+    }
+
+    @Override
+    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+        if (this.visible.isEmpty()) return;
+        Matrix4f transform = new Matrix4f();
+        pipeline.setupAndBindOpaque(viewport);
+        DistantBeamShader.get().bind();
+        DistantBeamShader.bindTextures(BeaconRenderer.BEAM_LOCATION);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(depthFunc);
+        glDepthMask(false);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        for (Beam beam : this.visible) {
+            transform.set(viewport.MVP).translate((float) (beam.x + 0.5 - viewport.cameraX),
+                    (float) (beam.y - viewport.cameraY), (float) (beam.z + 0.5 - viewport.cameraZ));
             DistantBeamShader.uploadTransform(transform);
             beam.mesh.draw();
         }
-        if (bound) {
-            glBindVertexArray(0);
-            glUseProgram(0);
-        }
+        this.visible.clear();
+        glBindVertexArray(0);
+        glUseProgram(0);
     }
 
     private static DistantMesh bake(List<Segment> segments, int baseY) {
@@ -178,6 +188,7 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
     private void clear() {
         for (Beam beam : this.beams.values()) free(beam);
         this.beams.clear();
+        this.visible.clear();
         this.ticks = 0;
     }
 }

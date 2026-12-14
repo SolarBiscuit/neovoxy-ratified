@@ -16,6 +16,14 @@ import static org.lwjgl.opengl.GL30C.GL_VERTEX_ARRAY_BINDING;
 
 public final class LodPipelineHooks {
     public interface Renderer {
+        /**
+         * Called every frame before anything else: false when {@link #render} would draw nothing. When no renderer has
+         * work the GL state is neither read nor restored (about 15 driver queries).
+         */
+        default boolean prepare(Viewport<?> viewport) {
+            return true;
+        }
+
         void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc);
 
         /** True while the last render drew moving content, so the LOD image must be redrawn every frame. */
@@ -32,6 +40,7 @@ public final class LodPipelineHooks {
     }
 
     private static final List<Renderer> RENDERERS = new CopyOnWriteArrayList<>();
+    private static final List<Renderer> READY = new java.util.ArrayList<>();//Render thread, this frame's
     private static boolean errored;
 
     private LodPipelineHooks() {}
@@ -42,18 +51,32 @@ public final class LodPipelineHooks {
 
     public static void beforeTranslucent(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
         if (RENDERERS.isEmpty()) return;
+        var ready = READY;
+        ready.clear();
+        for (Renderer renderer : RENDERERS) {
+            try {
+                if (renderer.prepare(viewport)) ready.add(renderer);
+            } catch (Throwable e) {
+                logOnce(e);
+            }
+        }
+        if (ready.isEmpty()) return;
         renderStateGuarded(() -> {
-            for (Renderer renderer : RENDERERS) {
+            for (Renderer renderer : ready) {
                 try {
                     renderer.render(pipeline, viewport, depthFunc);
                 } catch (Throwable e) {
-                    if (!errored) {
-                        errored = true;
-                        Logger.error("LOD compatibility renderer failed (logged once)", e);
-                    }
+                    logOnce(e);
                 }
             }
         });
+    }
+
+    private static void logOnce(Throwable e) {
+        if (!errored) {
+            errored = true;
+            Logger.error("LOD compatibility renderer failed (logged once)", e);
+        }
     }
 
     private static void renderStateGuarded(Runnable body) {

@@ -41,7 +41,8 @@ layout(location = 5) out float leafAo;
 //Section-local XZ in LOD cells and the section's Bathymetry pool slot; the fragment shader samples
 // depth per pixel since greedy-merged water quads span many cells (corners alone read as shallow).
 // Only water (translucent pass) uses it, so opaque terrain skips the lookup and the varyings.
-// Locations 8 and 9 are left free: Voxy Server Side injects its own varyings there (vssCameraRelativeXZ / vssBoundaryCandidate).
+// Locations 8 and 9 are left free: Voxy Server Side injects its own varyings there.
+// Never write their names in this file: it skips its patch when it finds one, and the program then fails to link on NVIDIA.
 layout(location = 6) out vec2 bathymetryCell;
 layout(location = 10) out flat uint bathymetryPool;
 #endif

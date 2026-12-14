@@ -4,6 +4,8 @@ import me.cortex.voxy.common.Logger;
 
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import me.cortex.voxy.client.api.ext.LodShaderExtensions;
+import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.model.IdNotYetComputedException;
 import me.cortex.voxy.client.core.model.ModelBakerySubsystem;
 import me.cortex.voxy.common.thread.Service;
@@ -67,6 +69,10 @@ public class RenderGenerationService {
     private final StampedLock taskMapLock = new StampedLock();
     private final Long2ObjectOpenHashMap<BuildTask> taskMap = new Long2ObjectOpenHashMap<>(5000);
 
+    //Tasks whose section needs a block model that is not baked yet. They stay in taskMap, so an enqueue of their position
+    // still coalesces with them
+    private final ModelWaitList<BuildTask> waitingOnModel;
+
     private final WorldEngine world;
     private final ModelBakerySubsystem modelBakery;
     private Consumer<BuiltSection> resultConsumer;
@@ -84,6 +90,7 @@ public class RenderGenerationService {
         this.emitMeshlets = emitMeshlets;
         this.world = world;
         this.modelBakery = modelBakery;
+        this.waitingOnModel = new ModelWaitList<>(modelBakery.factory::hasModelForBlockId);
         //Captured on the render thread with the level this renderer belongs to (a renderer is recreated per dimension);
         // worker threads must not read the global client level, which changes during a dimension switch
         var level = net.minecraft.client.Minecraft.getInstance().level;
@@ -98,6 +105,59 @@ public class RenderGenerationService {
                 this.processJob(factory, seenMissed);
             }, factory::free);
         }, 10, "Section mesh generation service");
+        modelBakery.factory.setModelReadyListener(this::onModelReady);
+    }
+
+    //Model factory thread (or the mesh worker whose bake request failed)
+    private void onModelReady(int blockId) {
+        int woken = this.waitingOnModel.wake(blockId, task -> {
+            task.updatePriority();
+            this.taskQueue.add(task);
+            this.taskQueueCount.incrementAndGet();
+        });
+        for (int i = 0; i < woken; i++) {
+            if (!this.service.isLive() || !this.service.execute()) break;//Shut down: shutdown() releases what is left in the queue
+        }
+    }
+
+    //The block id to wait for: of all the models this section still misses, the one that was requested last
+    private int findModelToWaitFor(WorldSection section, IdNotYetComputedException e) {
+        final var factory = this.modelBakery.factory;
+        IntOpenHashSet missing = new IntOpenHashSet();
+        int previous = 0;
+        for (long state : section._unsafeGetRawDataArray()) {
+            int block = Mapper.getBlockId(state);
+            if (block == previous) continue;
+            previous = block;
+            if (block != 0 && !factory.hasModelForBlockId(block)) missing.add(block);
+        }
+        if (e.auxData != null) {
+            for (int i = 0; i < 6; i++) {
+                if ((e.auxBitMsk&(1<<i))==0) continue;
+                for (int j = 0; j < 32*32; j++) {
+                    int block = Mapper.getBlockId(e.auxData[j+(i*32*32)]);
+                    if (block == previous) continue;
+                    previous = block;
+                    if (block != 0 && !factory.hasModelForBlockId(block)) missing.add(block);
+                }
+            }
+        }
+        return this.modelBakery.lastRequested(missing, e.id);
+    }
+
+    private final boolean mergeWater = VoxyConfig.CONFIG.mergeLodWater;//The option reloads the renderer
+    private volatile boolean mergeNearWater = !LodShaderExtensions.shadesWater();
+
+    /**
+     * Render thread, after the LOD shaders were rebuilt (a shader pack was switched, which turns extensions off and on).
+     * True when water meshed so far was merged under the wrong rule and has to be remeshed.
+     */
+    public boolean updateWaterMerging() {
+        boolean near = !LodShaderExtensions.shadesWater();
+        if (near == this.mergeNearWater) return false;
+        this.mergeNearWater = near;
+        //Merged water near the hand-over is only wrong when an extension wants to move it; the reverse just costs quads
+        return this.mergeWater;
     }
 
     public void setResultConsumer(Consumer<BuiltSection> consumer) {
@@ -202,6 +262,7 @@ public class RenderGenerationService {
         // requeued task took ownership of it (shouldFreeSection == false)
         try {
             try {
+                factory.setFluidTopMerging(this.mergeWater, this.mergeNearWater);
                 mesh = factory.generateMesh(section);
             } catch (IdNotYetComputedException e) {
                 {
@@ -303,13 +364,25 @@ public class RenderGenerationService {
                         shouldFreeSection = false;
                     }
 
-                    task.updatePriority();
-                    this.taskQueue.add(task);
-                    this.taskQueueCount.incrementAndGet();
-
-                    if (this.service.isLive()) {//Only execute if were not dead
-                        this.service.execute();//Since we put in queue, release permit
+                    //1.47.0: wait for the model instead of building this mesh again and again until it is baked. A missing
+                    // fluid model (isIdBlockId false) only names a client id, so that one is still retried
+                    boolean parked = false;
+                    if (e.isIdBlockId) {
+                        int waitFor = this.findModelToWaitFor(section, e);
+                        task.addin = 0;//Was a head start for the bakes, which are done by the time it is woken
+                        parked = this.waitingOnModel.park(waitFor, task);
                     }
+                    if (!parked) {
+                        task.updatePriority();
+                        this.taskQueue.add(task);
+                        this.taskQueueCount.incrementAndGet();
+
+                        if (this.service.isLive()) {//Only execute if were not dead
+                            this.service.execute();//Since we put in queue, release permit
+                        }
+                    }
+                    //Handed over: another worker may already run it, so the finally below must not look at its section
+                    task = null;
                 }
             } catch (RuntimeException e) {
                 //Any other meshing failure (odd model, border case, Bathymetry sampler): the task is already out of the
@@ -433,7 +506,11 @@ public class RenderGenerationService {
         //Shutdown the threads
         this.service.shutdown();
 
-        //Cleanup any remaining data
+        //Cleanup any remaining data. Parked tasks first: after the close a late onModelReady finds nothing to queue
+        this.waitingOnModel.close(parked -> {
+            this.taskQueue.add(parked);
+            this.taskQueueCount.incrementAndGet();
+        });
         BuildTask task;
         while ((task = this.taskQueue.poll()) != null) {
             this.taskQueueCount.decrementAndGet();
@@ -457,12 +534,13 @@ public class RenderGenerationService {
             MESH_FAILED_COUNTER.set(0);
             this.lastChangedTime = System.currentTimeMillis();
         }
-        debug.add("RSSQ/RFQ/TFC: " + this.taskQueueCount.get() + "/" + this.refineTaskCount.get() + "/" + MESH_FAILED_COUNTER.get());//render section service queue, refinement tasks in it, Task Fail Counter
+        debug.add("RSSQ/WM/RFQ/TFC: " + this.taskQueueCount.get() + "/" + this.waitingOnModel.size() + "/" + this.refineTaskCount.get() + "/" + MESH_FAILED_COUNTER.get());//render section service queue, tasks waiting on a block model, refinement tasks in both, Task Fail Counter
 
     }
 
+    //Queued meshes and those waiting on a block model (the model bake budget is raised while there are any)
     public int getTaskCount() {
-        return this.taskQueueCount.get();
+        return this.taskQueueCount.get() + this.waitingOnModel.size();
     }
 
     //Queued meshes that nodes are waiting on (initial meshes and child requests), excludes remeshes of existing geometry

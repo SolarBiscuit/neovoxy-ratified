@@ -24,6 +24,21 @@ public class MixinFogRenderer {
     @Unique
     private static final float[] voxy$waterFogColour = new float[4];
 
+    //1.46.1: close-in (fog end / view distance) at or below which another mod's fog is honoured exactly, and from which
+    // it is released completely (Atmosphera: swamp 0.6, jungle/rainforest/dark forest 0.75, taiga 0.85; rain x0.65,
+    // thunder about x0.45, sandstorm 0.3, dawn mist down to x0.4)
+    @Unique
+    private static final float VOXY$CLOSE_IN_FULL = 0.3f;
+    @Unique
+    private static final float VOXY$CLOSE_IN_MILD = 0.65f;
+
+    /** 0 = honour the closed-in fog exactly, 1 = release it (clear air), smooth in between. */
+    @Unique
+    private static float voxy$closeInRelease(float closeIn) {
+        float t = Math.max(0.0f, Math.min(1.0f, (closeIn - VOXY$CLOSE_IN_FULL) / (VOXY$CLOSE_IN_MILD - VOXY$CLOSE_IN_FULL)));
+        return t * t * (3.0f - 2.0f * t);
+    }
+
     @Inject(
         method = "setupFog(Lnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/FogRenderer$FogMode;FZF)V",
         at = @At("TAIL")
@@ -60,6 +75,26 @@ public class MixinFogRenderer {
         }
 
         if (fogMode != FogMode.FOG_TERRAIN) return;
+
+        //1.46.1: a mild close-in is released. Atmosphera's biome fog scales vanilla's fog to 0.6-0.9 of the view distance
+        // in forests, jungles, swamps and taiga. Honoured as is, vanilla terrain faded to the fog colour at its own edge
+        // while the LODs right behind it did not (a haze provider owns the LOD fog), a pale ring at the hand-over.
+        // The close-in is now released by how mild it is: fully below FULL (rain, thunder, sandstorm, dawn mist: a real
+        // fog wall), not at all from MILD up (biome fog: clear air, the provider's haze carries the look). In between,
+        // start and end move out by 1 / (1 - release), smoothly, so weather easing in never pops. Whatever stays, vanilla
+        // and the LODs get the same fog (exact, NormalRenderPipeline.applyFogUniforms), so there is no ring either way.
+        float closeIn = closedIn ? Math.max(0.0f, originalEnd) / Math.max(viewDistance, 1.0f) : 1.0f;
+        float release = closedIn ? voxy$closeInRelease(closeIn) : 1.0f;
+        if (closedIn && release >= 0.999f) {
+            closedIn = false;
+        } else if (closedIn && release > 0.0f) {
+            float push = 1.0f / (1.0f - release);
+            originalStart *= push;
+            originalEnd *= push;
+            RenderSystem.setShaderFogStart(originalStart);
+            RenderSystem.setShaderFogEnd(originalEnd);
+        }
+        vrs.setCapturedCloseIn(closeIn, release);
 
         float capturedEnd = clearAir && !closedIn
                 ? Math.max(originalStart + 1.01f, VoxyConfig.CONFIG.skyFogDistance * 16.0f)

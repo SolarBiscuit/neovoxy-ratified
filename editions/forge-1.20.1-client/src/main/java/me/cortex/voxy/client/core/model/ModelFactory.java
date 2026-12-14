@@ -296,16 +296,39 @@ public class ModelFactory {
         if (LOGGED_BAKE_FAILURES.add(bake.state.getBlock())) {
             Logger.error("Failed to bake LOD model for " + bake.state + "; it will render empty in LODs", t);
         }
+        this.mapToEmptyModel(bake.blockId);
+    }
+
+    /** A block that could not even be queued for baking ({@link #addEntry} threw). Any thread. */
+    void handleFailedEntry(int blockId, Throwable t) {
+        Logger.error("Failed to queue the LOD model bake of block id " + blockId + "; it will render empty in LODs", t);
+        this.mapToEmptyModel(blockId);
+    }
+
+    private void mapToEmptyModel(int blockId) {
         this.blockStatesInFlightLock.lock();
         try {
-            this.blockStatesInFlight.remove(bake.blockId);
-            if (this.idMappings[bake.blockId] == -1) {
+            this.blockStatesInFlight.remove(blockId);
+            if (this.idMappings[blockId] == -1) {
                 VarHandle.releaseFence();
-                this.idMappings[bake.blockId] = 0;//Air/empty model
+                this.idMappings[blockId] = 0;//Air/empty model
             }
         } finally {
             this.blockStatesInFlightLock.unlock();
         }
+        this.modelReady(blockId);
+    }
+
+    //Told about every block id that got its model (from the thread that published it), see ModelWaitList
+    private volatile java.util.function.IntConsumer modelReadyListener;
+
+    public void setModelReadyListener(java.util.function.IntConsumer listener) {
+        this.modelReadyListener = listener;
+    }
+
+    private void modelReady(int blockId) {
+        var listener = this.modelReadyListener;
+        if (listener != null) listener.accept(blockId);
     }
 
     private void processBake(BlockBake bake) {
@@ -735,6 +758,7 @@ public class ModelFactory {
                     throw new IllegalStateException();
                 }
                 this.blockStatesInFlightLock.unlock();
+                this.modelReady(blockId);
                 return null;
             }
             //Not a duplicate: modelId was assigned above. NOTE: we set idMappings at the very end so that
@@ -1034,6 +1058,7 @@ public class ModelFactory {
             throw new IllegalStateException("processing a texture bake result but the block state was not in flight!!");
         }
         this.blockStatesInFlightLock.unlock();
+        this.modelReady(blockId);
 
         return uploadResult;
     }
@@ -1696,6 +1721,12 @@ public class ModelFactory {
 
     public int getBakedCount() {
         return this.modelTexture2id.size();
+    }
+
+    /** Same as {@code getInflightCount() == 0} without counting the linked queues (each size() walks the whole queue). */
+    public boolean areQueuesEmpty() {
+        return this.blockStatesInFlight.isEmpty() && this.uploadResults.isEmpty()
+                && this.biomeQueue.isEmpty() && this.bakeQueue.isEmpty();
     }
 
     public int getInflightCount() {

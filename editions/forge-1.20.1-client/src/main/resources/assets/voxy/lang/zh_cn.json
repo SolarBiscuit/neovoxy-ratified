@@ -114,6 +114,8 @@
   "voxy.config.perf.lodRefreshRate.hz": "%s Hz",
   "voxy.config.perf.capLodDetail": "LOD 细节上限为 1080p",
   "voxy.config.perf.capLodDetail.tooltip": "渲染质量以屏幕像素计算，因此在 1080p 以上同一设置会绘制更多 LOD 几何体（1440p 约 1.8 倍，4K 约 4 倍）。开启后高分辨率与 1080p 的 LOD 细节相同，低分辨率不变。",
+  "voxy.config.perf.mergeLodWater": "合并 LOD 水面",
+  "voxy.config.perf.mergeLodWater.tooltip": "将 LOD 中平坦的水面绘制为大四边形，而不是每个方块一个：开阔海洋的区段从 1024 个四边形减少到 4 个，水面位置不变。若有模组为 LOD 水面添加波浪，最近的细节等级保持不合并，波浪照常工作。更改此项会重新加载 LOD 渲染器。",
   "voxy.config.perf.caveCulling": "洞穴剔除",
   "voxy.config.perf.caveCulling.tooltip": "上方有实心方块且无光照的洞穴空气按实心岩石构建网格，从地表看不到的洞穴墙壁不再绘制（典型世界中约占全部 LOD 几何体的一半）。远处洞口会在日光消失处显示暗色岩石封口。仅在有日光的维度生效。切换后请重载渲染器。",
   "voxy.config.perf.distantLeafCubes": "远处树叶方块化起始距离",

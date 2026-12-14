@@ -20,7 +20,16 @@ public class MemoryBuffer extends TrackedObject {
 
 
     public MemoryBuffer(long size) {
-        this(true, MemoryUtil.nmemAlloc(size), size, true);
+        this(true, allocate(size), size, true);
+    }
+
+    private static long allocate(long size) {
+        long address = MemoryUtil.nmemAlloc(size);
+        if (address == 0 && size != 0) {
+            //Writing through a null address crashes the JVM; every caller handles (or reports) a Throwable
+            throw new OutOfMemoryError("Unable to allocate " + size + " bytes of native memory (" + TOTAL_SIZE.get() + " in use)");
+        }
+        return address;
     }
 
     private MemoryBuffer(boolean track, long address, long size, boolean freeable) {

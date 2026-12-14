@@ -1,0 +1,4197 @@
+========================================================================
+=== main/java/me/cortex/voxy/common/thread/WeakConcurrentCleanableHashMap.java ===
+========================================================================
+package me.cortex.voxy.common.thread;
+
+import it.unimi.dsi.fastutil.HashCommon;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
+
+public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
+
+    private final Consumer<V> valueCleaner;
+    private final ReferenceQueue<K> cleanupQueue = new ReferenceQueue<>();
+
+    private final ReentrantLock k2iLock = new ReentrantLock();
+    private final Object2LongOpenHashMap<WeakReference<K>> k2i = new Object2LongOpenHashMap<>();
+    {
+        this.k2i.defaultReturnValue(-1);
+    }
+    private final Long2ObjectOpenHashMap<V>[] i2v = new Long2ObjectOpenHashMap[1<<4];
+    private final ReentrantLock[] i2vLocks = new ReentrantLock[this.i2v.length];
+    {
+        for (int i = 0; i < this.i2v.length; i++) {
+            this.i2v[i] = new Long2ObjectOpenHashMap<>();
+            this.i2vLocks[i] = new ReentrantLock();
+        }
+    }
+
+    private final AtomicInteger count = new AtomicInteger();
+
+    public WeakConcurrentCleanableHashMap(Consumer<V> cleanupConsumer) {
+        this.valueCleaner = cleanupConsumer;
+    }
+
+    private static int Id2Seg(long id, int MSK) {
+        return HashCommon.mix((int)id)&MSK;
+    }
+
+    public V computeIfAbsent(K key, Supplier<V> valueOnAbsent) {
+        this.cleanup();
+
+        long id = key.getAsLong();
+        int bucket = Id2Seg(id, this.i2v.length-1);
+        var i2v = this.i2v[bucket];
+        var lock = this.i2vLocks[bucket];
+        lock.lock();
+        if (i2v.containsKey(id)) {
+            lock.unlock();
+            return i2v.get(id);
+        } else {
+            var v = valueOnAbsent.get();
+            i2v.put(id, v);
+            this.k2iLock.lock();
+            lock.unlock();
+            this.k2i.put(new WeakReference<>(key, this.cleanupQueue), id);
+            this.k2iLock.unlock();
+            this.count.incrementAndGet();
+            return v;
+        }
+    }
+
+    public void cleanup() {
+        WeakReference<K> ref = (WeakReference<K>) this.cleanupQueue.poll();
+        if (ref != null) {
+            LongArrayFIFOQueue ids = new LongArrayFIFOQueue();
+            this.k2iLock.lock();
+            do {
+                long id = this.k2i.removeLong(ref);
+                if (id < 0) continue;
+                ids.enqueue(id);
+            } while ((ref = (WeakReference<K>) this.cleanupQueue.poll()) != null);
+            this.k2iLock.unlock();
+            if (ids.isEmpty()) return;
+            int count = ids.size();
+            while (!ids.isEmpty()) {
+                long id = ids.dequeueLong();
+                int bucket = Id2Seg(id, this.i2v.length - 1);
+                var lock = this.i2vLocks[bucket];
+                lock.lock();
+                var val = this.i2v[bucket].remove(id);
+                lock.unlock();
+                if (val != null) {
+                    this.valueCleaner.accept(val);
+                } else {
+                    count--;
+                }
+            }
+            if (this.count.addAndGet(-count)<0) {
+                throw new IllegalStateException();
+            }
+        }
+    }
+
+    public List<V> clear() {
+        this.cleanup();
+
+        List<V> values = new ArrayList<>(this.size());
+        //lock everything
+        for (var lock : this.i2vLocks) {
+            lock.lock();
+        }
+        this.k2iLock.lock();
+        this.k2i.clear();//Clear here while its safe to do so
+        for (var i2v : this.i2v) {
+            values.addAll(i2v.values());
+            i2v.clear();
+        }
+        this.count.set(0);
+        this.k2iLock.unlock();
+        for (var lock : this.i2vLocks) {
+            lock.unlock();
+        }
+        return values;
+    }
+
+    public int size() {
+        return this.count.get();
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/voxelization/ILightingSupplier.java ===
+========================================================================
+package me.cortex.voxy.common.voxelization;
+
+public interface ILightingSupplier {
+    byte supply(int x, int y, int z);
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/voxelization/VoxelizedSection.java ===
+========================================================================
+package me.cortex.voxy.common.voxelization;
+
+
+import java.util.Arrays;
+
+//16x16x16 block section
+public class VoxelizedSection {
+    public int x;
+    public int y;
+    public int z;
+    public int lvl0NonAirCount;
+    public final long[] section;
+    public VoxelizedSection(long[] section) {
+        this.section = section;
+    }
+
+    public static int getBaseIndexForLevel(int lvl) {
+        int offset = lvl==1?(1<<12):0;
+        offset |= lvl==2?(1<<12)|(1<<9):0;
+        offset |= lvl==3?(1<<12)|(1<<9)|(1<<6):0;
+        offset |= lvl==4?(1<<12)|(1<<9)|(1<<6)|(1<<3):0;
+        return offset;
+    }
+
+    public VoxelizedSection setPosition(int x, int y, int z) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        return this;
+    }
+
+    private static int getIdx(int x, int y, int z, int shiftBy, int size) {
+        int M = (1<<size)-1;
+        x = (x>>shiftBy)&M;
+        y = (y>>shiftBy)&M;
+        z = (z>>shiftBy)&M;
+        return (y<<(size<<1))|(z<<size)|(x);
+    }
+
+    public long get(int lvl, int x, int y, int z) {
+        int offset = lvl==1?(1<<12):0;
+        offset |= lvl==2?(1<<12)|(1<<9):0;
+        offset |= lvl==3?(1<<12)|(1<<9)|(1<<6):0;
+        offset |= lvl==4?(1<<12)|(1<<9)|(1<<6)|(1<<3):0;
+        return this.section[getIdx(x, y, z, 0, 4-lvl) + offset];
+    }
+
+    public static VoxelizedSection createEmpty() {
+        return new VoxelizedSection(new long[16*16*16 + 8*8*8 + 4*4*4 + 2*2*2 + 1]);
+    }
+
+    public VoxelizedSection zero() {
+        this.lvl0NonAirCount = 0;
+        Arrays.fill(this.section, 0);
+        return this;
+    }
+
+    //Fill every mip level with the given (air) voxel - lets implied-lighting all-air sections carry sky light
+    public VoxelizedSection uniformAir(long airVoxel) {
+        this.lvl0NonAirCount = 0;
+        Arrays.fill(this.section, airVoxel);
+        return this;
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/voxelization/WorldConversionFactory.java ===
+========================================================================
+package me.cortex.voxy.common.voxelization;
+
+import me.cortex.voxy.commonImpl.mixin.minecraft.AccessorPalettedContainer;
+import me.cortex.voxy.commonImpl.mixin.minecraft.AccessorPalettedContainerData;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.common.world.other.Mipper;
+import me.cortex.voxy.commonImpl.compat.DomumOrnamentumCompat;
+import net.caffeinemc.mods.lithium.common.world.chunk.LithiumHashPalette;
+import net.neoforged.fml.ModList;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.util.LinearCongruentialGenerator;
+import net.minecraft.util.Mth;
+import net.minecraft.util.SimpleBitStorage;
+import net.minecraft.util.ZeroBitStorage;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.GlobalPalette;
+import net.minecraft.world.level.chunk.HashMapPalette;
+import net.minecraft.world.level.chunk.LinearPalette;
+import net.minecraft.world.level.chunk.Palette;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.level.chunk.SingleValuePalette;
+import java.util.WeakHashMap;
+
+public class WorldConversionFactory {
+    private static final boolean LITHIUM_INSTALLED = ModList.get().isLoaded("lithium");
+
+    private static final class Cache {
+        private final int[] biomeCache = new int[4*4*4];
+        private final WeakHashMap<Mapper, Reference2IntOpenHashMap<BlockState>> localMapping = new WeakHashMap<>();
+        private final WeakHashMap<Mapper, Reference2IntOpenHashMap<Holder<Biome>>> localBiomeMapping = new WeakHashMap<>();
+        private int[] paletteCache = new int[1024];
+        private final long[] zoomCellCache = new long[5*5*5];
+        private Reference2IntOpenHashMap<BlockState> getLocalMapping(Mapper mapper) {
+            return this.localMapping.computeIfAbsent(mapper, (a_)->new Reference2IntOpenHashMap<>());
+        }
+        private Reference2IntOpenHashMap<Holder<Biome>> getLocalBiomeMapping(Mapper mapper) {
+            return this.localBiomeMapping.computeIfAbsent(mapper, (a_)->new Reference2IntOpenHashMap<>());
+        }
+        private int[] getPaletteCache(int size) {
+            if (this.paletteCache.length < size) {
+                this.paletteCache = new int[size];
+            }
+            return this.paletteCache;
+        }
+    }
+
+    private static final ThreadLocal<Cache> THREAD_LOCAL = ThreadLocal.withInitial(Cache::new);
+
+    private static boolean setupLithiumLocalPallet(Palette<BlockState> vp, Reference2IntOpenHashMap<BlockState> blockCache, Mapper mapper, int[] pc)  {
+        if (vp instanceof LithiumHashPalette<BlockState>) {
+            for (int i = 0; i < vp.getSize(); i++) {
+                BlockState state = null;
+                int blockId = -1;
+                try { state = vp.valueFor(i); } catch (Exception e) {}
+                if (state != null) {
+                    blockId = blockCache.getOrDefault(state, -1);
+                    if (blockId == -1) {
+                        blockId = mapper.getIdForBlockState(state);
+                        blockCache.put(state, blockId);
+                    }
+                }
+                pc[i] = blockId;
+            }
+            return true;
+        }
+        return false;
+    }
+    private static int setupLocalPalette(Palette<BlockState> vp, Reference2IntOpenHashMap<BlockState> blockCache, Mapper mapper, int[] pc) {
+        int c = vp.getSize();
+        if (vp instanceof LinearPalette<BlockState>) {
+            for (int i = 0; i < vp.getSize(); i++) {
+                var state = vp.valueFor(i);
+                int blockId = -1;
+                if (state != null) {
+                    blockId = blockCache.getOrDefault(state, -1);
+                    if (blockId == -1) {
+                        blockId = mapper.getIdForBlockState(state);
+                        blockCache.put(state, blockId);
+                    }
+                }
+                pc[i] = blockId;
+            }
+        } else if (vp instanceof HashMapPalette<BlockState> pal) {
+
+            for (int i = 0; i < vp.getSize(); i++) {
+                BlockState state = null;
+                int blockId = -1;
+                try { state = vp.valueFor(i); } catch (Exception e) {}
+                if (state != null) {
+                    blockId = blockCache.getOrDefault(state, -1);
+                    if (blockId == -1) {
+                        blockId = mapper.getIdForBlockState(state);
+                        blockCache.put(state, blockId);
+                    }
+                }
+                pc[i] = blockId;
+            }
+
+        } else if (vp instanceof SingleValuePalette<BlockState>) {
+            int blockId = -1;
+            var state = vp.valueFor(0);
+            if (state != null) {
+                blockId = blockCache.getOrDefault(state, -1);
+                if (blockId == -1) {
+                    blockId = mapper.getIdForBlockState(state);
+                    blockCache.put(state, blockId);
+                }
+            }
+            pc[0] = blockId;
+        } else {
+            if (!(LITHIUM_INSTALLED && setupLithiumLocalPallet(vp, blockCache, mapper, pc))) {
+                throw new IllegalStateException("Unknown palette type: " + vp);
+            }
+        }
+        return c;
+    }
+
+    public static VoxelizedSection convert(VoxelizedSection section,
+                                           Mapper stateMapper,
+                                           PalettedContainer<BlockState> blockContainer,
+                                           PalettedContainerRO<Holder<Biome>> biomeContainer,
+                                           ILightingSupplier lightSupplier) {
+        return convert(section, stateMapper, blockContainer, biomeContainer, lightSupplier, false, 0);
+    }
+
+    public static VoxelizedSection convert(VoxelizedSection section,
+                                           Mapper stateMapper,
+                                           PalettedContainer<BlockState> blockContainer,
+                                           PalettedContainerRO<Holder<Biome>> biomeContainer,
+                                           ILightingSupplier lightSupplier,
+                                           boolean shouldZoom,
+                                           long zoomSeed) {
+        //Cheat by creating a local pallet then read the data directly
+        var cache = THREAD_LOCAL.get();
+        var blockCache = cache.getLocalMapping(stateMapper);
+        var biomeCacheMap = cache.getLocalBiomeMapping(stateMapper);
+
+        var biomes = cache.biomeCache;
+        var data = section.section;
+        var zoomCells = cache.zoomCellCache;
+
+        {
+            int i = 0;
+            int inital = -1;
+            for (int y = 0; y < 4; y++) {
+                for (int z = 0; z < 4; z++) {
+                    for (int x = 0; x < 4; x++) {
+                        var biomeHolder = biomeContainer.get(x, y, z);
+                        int bid = biomeCacheMap.getOrDefault(biomeHolder, -1);
+                        if (bid == -1) {
+                            me.cortex.voxy.commonImpl.PerfStats.biomeCacheMiss.increment();
+                            bid = stateMapper.getIdForBiome(biomeHolder);
+                            biomeCacheMap.put(biomeHolder, bid);
+                        } else {
+                            me.cortex.voxy.commonImpl.PerfStats.biomeCacheHit.increment();
+                        }
+                        biomes[i++] = bid;
+                        if (inital==-1) inital = bid;
+                        shouldZoom &= inital == bid;
+                    }
+                }
+            }
+
+            if (shouldZoom) {
+                computeZoomCells(biomes, zoomSeed, zoomCells);
+            }
+        }
+
+
+        int nonZeroCnt = 0;
+        // Domum Ornamentum model data is only needed for sections that actually
+        // contain material-textured block entities. Avoid the extra palette and
+        // ThreadLocal lookups for every voxel in normal sections.
+        final boolean hasDomumMappings = DomumOrnamentumCompat.hasSectionMappings();
+        final int[] copycatIds = me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.activeSectionIds();
+        final int[] framedBlockIds = me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.activeSectionIds();
+        final long[] littleTilesHolders = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.activeHolders();
+        final boolean hasVariantMappings = hasDomumMappings || copycatIds != null || framedBlockIds != null || littleTilesHolders != null;
+        if (blockContainer.getClass() != PalettedContainer.class) {
+            return convertCustomContainer(section, stateMapper, blockContainer, lightSupplier, biomes,
+                    hasDomumMappings, copycatIds, framedBlockIds, littleTilesHolders);
+        }
+
+        var blockData = ((AccessorPalettedContainer<BlockState>) (Object) blockContainer).voxy$getData();
+        var blockDataAccessor = (AccessorPalettedContainerData<BlockState>) (Object) blockData;
+        var vp = blockDataAccessor.voxy$getPalette();
+        var pc = cache.getPaletteCache(vp.getSize());
+        GlobalPalette<BlockState> bps = null;
+
+        int pcc;
+        if (vp instanceof GlobalPalette<BlockState> _bps) {
+            bps = _bps;
+            pcc = bps.getSize();
+        } else {
+            pcc = setupLocalPalette(vp, blockCache, stateMapper, pc);
+            pcc = Math.max(0,pcc-1);
+        }
+        var blockStorage = blockDataAccessor.voxy$getStorage();
+        if (blockStorage instanceof SimpleBitStorage bStor) {
+            var bDat = bStor.getRaw();
+            int iterPerLong = (64 / bStor.getBits()) - 1;
+
+            int MSK = (1 << bStor.getBits()) - 1;
+            int eBits = bStor.getBits();
+
+            long sample = 0;
+            int c = 0;
+            int dec = 0;
+            for (int i = 0; i <= 0xFFF; i++) {
+                if (dec-- == 0) {
+                    sample = bDat[c++];
+                    dec = iterPerLong;
+                }
+                int paletteIndex = (int) (sample & MSK);
+                int bId;
+                BlockState voxelState;
+                if (bps == null) {
+                    int clampedPaletteIndex = Math.min(paletteIndex, pcc);
+                    bId = pc[clampedPaletteIndex];
+                    voxelState = null;
+                    if (hasVariantMappings) {
+                        try { voxelState = vp.valueFor(clampedPaletteIndex); } catch (Throwable ignored) {}
+                    }
+                } else {
+                    voxelState = bps.valueFor(paletteIndex);
+                    bId = stateMapper.getIdForBlockState(voxelState);
+                }
+                if (hasVariantMappings && voxelState != null) {
+                    if (hasDomumMappings) {
+                        bId = DomumOrnamentumCompat.mapBlockId(
+                                stateMapper, voxelState, bId, i);
+                    }
+                    if (copycatIds != null) { int m = copycatIds[i]; if (m != 0) bId = m; }
+                    if (framedBlockIds != null) { int m = framedBlockIds[i]; if (m != 0) bId = m; }
+                    if (littleTilesHolders != null && (littleTilesHolders[i >>> 6] & (1L << (i & 63))) != 0) bId = 0;
+                }
+                sample >>>= eBits;
+
+                byte light = lightSupplier.supply(i&0xF, (i>>8)&0xF, (i>>4)&0xF);
+                nonZeroCnt += (bId != 0)?1:0;
+                data[i] = Mapper.composeMappingId(light, bId, biomes[Integer.compress(i,0b1100_1100_1100)]);
+            }
+        } else {
+            if (!(blockStorage instanceof ZeroBitStorage)) {
+                throw new IllegalStateException();
+            }
+            int bId = pc[0];
+            if (bId == 0) {//Its air
+                for (int i = 0; i <= 0xFFF; i++) {
+                    data[i] = Mapper.airWithLight(lightSupplier.supply(i&0xF, (i>>8)&0xF, (i>>4)&0xF));
+                }
+            } else {
+                nonZeroCnt = 4096;
+                BlockState voxelState = null;
+                if (hasVariantMappings) {
+                    try { voxelState = vp.valueFor(0); } catch (Throwable ignored) {}
+                }
+                for (int i = 0; i <= 0xFFF; i++) {
+                    byte light = lightSupplier.supply(i&0xF, (i>>8)&0xF, (i>>4)&0xF);
+                    int mappedBlockId = bId;
+                    if (hasVariantMappings && voxelState != null) {
+                        if (hasDomumMappings) {
+                            mappedBlockId = DomumOrnamentumCompat.mapBlockId(
+                                    stateMapper, voxelState, mappedBlockId, i);
+                        }
+                        if (copycatIds != null) { int m = copycatIds[i]; if (m != 0) mappedBlockId = m; }
+                        if (framedBlockIds != null) { int m = framedBlockIds[i]; if (m != 0) mappedBlockId = m; }
+                        if (littleTilesHolders != null && (littleTilesHolders[i >>> 6] & (1L << (i & 63))) != 0) mappedBlockId = 0;
+                    }
+                    data[i] = Mapper.composeMappingId(light, mappedBlockId, biomes[Integer.compress(i,0b1100_1100_1100)]);
+                }
+            }
+        }
+        section.lvl0NonAirCount = nonZeroCnt;
+        return section;
+    }
+
+    private static VoxelizedSection convertCustomContainer(
+            VoxelizedSection section, Mapper stateMapper, PalettedContainer<BlockState> blockContainer,
+            ILightingSupplier lightSupplier, int[] biomes, boolean hasDomumMappings,
+            int[] copycatIds, int[] framedBlockIds, long[] littleTilesHolders) {
+        int nonZeroCnt = 0;
+        long[] data = section.section;
+        for (int i = 0; i <= 0xFFF; i++) {
+            int x = i & 0xF;
+            int y = (i >> 8) & 0xF;
+            int z = (i >> 4) & 0xF;
+            BlockState state = blockContainer.get(x, y, z);
+            int blockId = state == null ? 0 : stateMapper.getIdForBlockState(state);
+            if (state != null) {
+                if (hasDomumMappings) {
+                    blockId = DomumOrnamentumCompat.mapBlockId(stateMapper, state, blockId, i);
+                }
+                if (copycatIds != null && copycatIds[i] != 0) blockId = copycatIds[i];
+                if (framedBlockIds != null && framedBlockIds[i] != 0) blockId = framedBlockIds[i];
+                if (littleTilesHolders != null
+                        && (littleTilesHolders[i >>> 6] & (1L << (i & 63))) != 0) {
+                    blockId = 0;
+                }
+            }
+            byte light = lightSupplier.supply(x, y, z);
+            nonZeroCnt += blockId != 0 ? 1 : 0;
+            data[i] = Mapper.composeMappingId(light, blockId, biomes[Integer.compress(i, 0b1100_1100_1100)]);
+        }
+        section.lvl0NonAirCount = nonZeroCnt;
+        return section;
+    }
+
+
+    private static void computeZoomCells(int[] biomes, long zoomSeed, long[] zoomInfo) {
+        for (int cy = 0; cy<4; cy++) {
+            for (int cz = 0; cz<4; cz++) {
+                for (int cx = 0; cx<4; cx++) {
+
+                }
+            }
+        }
+    }
+
+    //Support for other mods etc that use this entry point
+    @Deprecated(forRemoval = true)
+    public static void mipSection(VoxelizedSection section, Mapper mapper) {
+        WorldVoxilizedSectionMipper.mipSection(section, mapper);
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/voxelization/WorldVoxilizedSectionMipper.java ===
+========================================================================
+package me.cortex.voxy.common.voxelization;
+
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.common.world.other.Mipper;
+
+public class WorldVoxilizedSectionMipper {
+    private static int G(int x, int y, int z) {
+        return ((y<<8)|(z<<4)|x);
+    }
+
+    private static int H(int x, int y, int z) {
+        return ((y<<6)|(z<<3)|x) + 16*16*16;
+    }
+
+    private static int I(int x, int y, int z) {
+        return ((y<<4)|(z<<2)|x) + 8*8*8 + 16*16*16;
+    }
+
+    private static int J(int x, int y, int z) {
+        return ((y<<2)|(z<<1)|x) + 4*4*4 + 8*8*8 + 16*16*16;
+    }
+
+    private static void resolveSurfaceCarriers(long[] data, int base, int size) {
+        int layer = size * size;
+        for (int y = 0; y < size; y++) {
+            for (int z = 0; z < size; z++) {
+                for (int x = 0; x < size; x++) {
+                    int index = base + y * layer + z * size + x;
+                    long carrier = data[index];
+                    if (!Mapper.isSurfaceCarrier(carrier)) continue;
+                    if (y == 0) continue;
+                    int belowIndex = index - layer;
+                    long below = data[belowIndex];
+                    if (!Mapper.isAir(below)) {
+                        data[belowIndex] = Mapper.applySurfaceCarrier(below, carrier);
+                        data[index] = Mapper.clearSurfaceCarrier(carrier);
+                        continue;
+                    }
+                    data[index] = Mapper.restoreSurfaceCarrier(carrier);
+                }
+            }
+        }
+    }
+
+    public static void mipSection(VoxelizedSection section, Mapper mapper) {
+        var data = section.section;
+
+        //Mip L1
+        int i = 0;
+        int MSK = 0b1110_1110_1110;
+        int iMSK1 = (~MSK)+1;
+        int q = 0;
+        while (true) {
+            data[16*16*16 + i++] = Mipper.mip(
+                    data[q|G(0,0,0)], data[q|G(1,0,0)], data[q|G(0,0,1)], data[q|G(1,0,1)],
+                    data[q|G(0,1,0)], data[q|G(1,1,0)], data[q|G(0,1,1)], data[q|G(1,1,1)],
+                    mapper
+            );
+            if (q == MSK)
+                break;
+            q = (q+iMSK1)&MSK;
+        }
+        resolveSurfaceCarriers(data, 16*16*16, 8);
+
+        //Mip L2
+        i = 0;
+        for (int y = 0; y < 8; y+=2) {
+            for (int z = 0; z < 8; z += 2) {
+                for (int x = 0; x < 8; x += 2) {
+                    data[16*16*16 + 8*8*8 + i++] =
+                            Mipper.mip(
+                                    data[H(x, y, z)],       data[H(x+1, y, z)],       data[H(x, y, z+1)],      data[H(x+1, y, z+1)],
+                                    data[H(x, y+1, z)],  data[H(x+1, y+1, z)],  data[H(x, y+1, z+1)], data[H(x+1, y+1, z+1)],
+                                    mapper);
+                }
+            }
+        }
+        resolveSurfaceCarriers(data, 16*16*16 + 8*8*8, 4);
+
+        //Mip L3
+        i = 0;
+        for (int y = 0; y < 4; y+=2) {
+            for (int z = 0; z < 4; z += 2) {
+                for (int x = 0; x < 4; x += 2) {
+                    data[16*16*16 + 8*8*8 + 4*4*4 + i++] =
+                            Mipper.mip(
+                                    data[I(x, y, z)],       data[I(x+1, y, z)],       data[I(x, y, z+1)],      data[I(x+1, y, z+1)],
+                                    data[I(x, y+1, z)],   data[I(x+1, y+1, z)],  data[I(x, y+1, z+1)], data[I(x+1, y+1, z+1)],
+                                    mapper);
+                }
+            }
+        }
+        resolveSurfaceCarriers(data, 16*16*16 + 8*8*8 + 4*4*4, 2);
+
+        //Mip L4
+        data[16*16*16 + 8*8*8 + 4*4*4 + 2*2*2] =
+                Mipper.mip(
+                        data[J(0, 0, 0)], data[J(1, 0, 0)], data[J(0, 0, 1)], data[J(1, 0, 1)],
+                        data[J(0, 1, 0)], data[J(1, 1, 0)], data[J(0, 1, 1)], data[J(1, 1, 1)],
+                        mapper);
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/ActiveSectionTracker.java ===
+========================================================================
+package me.cortex.voxy.common.world;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.world.other.Mapper;
+import org.jetbrains.annotations.Nullable;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.StampedLock;
+
+public class ActiveSectionTracker {
+
+    //Deserialize into the supplied section, returns true on success, false on failure
+    public interface SectionLoader {int load(WorldSection section);}
+
+    private static final class VolatileHolder <T> {
+        private static final VarHandle PRE_ACQUIRE_COUNT;
+        private static final VarHandle POST_ACQUIRE_COUNT;
+        static {
+            try {
+                PRE_ACQUIRE_COUNT = MethodHandles.lookup().findVarHandle(VolatileHolder.class, "preAcquireCount", int.class);
+                POST_ACQUIRE_COUNT = MethodHandles.lookup().findVarHandle(VolatileHolder.class, "postAcquireCount", int.class);
+            } catch (NoSuchFieldException | IllegalAccessException e) {
+                throw new RuntimeException(e);
+            }
+        }
+        public volatile int preAcquireCount;
+        public volatile int postAcquireCount;
+        public volatile T obj;
+    }
+
+    private final AtomicInteger loadedSections = new AtomicInteger();
+    private final Long2ObjectOpenHashMap<VolatileHolder<WorldSection>>[] loadedSectionCache;
+    private final StampedLock[] locks;
+    private final SectionLoader loader;
+
+    private final int lruSize;
+    private final StampedLock lruLock = new StampedLock();
+    private final Long2ObjectLinkedOpenHashMap<WorldSection> lruSecondaryCache;
+
+    @Nullable
+    public final WorldEngine engine;
+
+    public ActiveSectionTracker(int numSlicesBits, SectionLoader loader, int cacheSize) {
+        this(numSlicesBits, loader, cacheSize, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public ActiveSectionTracker(int numSlicesBits, SectionLoader loader, int cacheSize, WorldEngine engine) {
+        this.engine = engine;
+
+        this.loader = loader;
+        this.loadedSectionCache = new Long2ObjectOpenHashMap[1<<numSlicesBits];
+        this.lruSecondaryCache = new Long2ObjectLinkedOpenHashMap<>(cacheSize);
+        this.locks = new StampedLock[1<<numSlicesBits];
+        this.lruSize = cacheSize;
+        for (int i = 0; i < this.loadedSectionCache.length; i++) {
+            this.loadedSectionCache[i] = new Long2ObjectOpenHashMap<>(1024);
+            this.locks[i] = new StampedLock();
+        }
+    }
+
+    public WorldSection acquire(int lvl, int x, int y, int z, boolean nullOnEmpty) {
+        return this.acquire(WorldEngine.getWorldSectionId(lvl, x, y, z), nullOnEmpty);
+    }
+
+    /** Cache-only acquire for render-thread callers; it never joins an in-flight load. */
+    public WorldSection acquireIfCached(long key) {
+        int index = this.getCacheArrayIndex(key);
+        var cache = this.loadedSectionCache[index];
+        final var lock = this.locks[index];
+        long stamp = lock.readLock();
+        try {
+            VolatileHolder<WorldSection> holder = cache.get(key);
+            if (holder != null) {
+                WorldSection section = holder.obj;
+                if (section != null) {
+                    section.acquire();
+                    return section;
+                }
+                return null;
+            }
+        } finally {
+            lock.unlockRead(stamp);
+        }
+        boolean inLru;
+        long lruStamp = this.lruLock.readLock();
+        try {
+            inLru = this.lruSecondaryCache.containsKey(key);
+        } finally {
+            this.lruLock.unlockRead(lruStamp);
+        }
+        return inLru ? this.acquire(key, true) : null;
+    }
+
+    public WorldSection acquire(long key, boolean nullOnEmpty) {
+        if (this.engine != null) this.engine.lastActiveTime = System.currentTimeMillis();
+        int index = this.getCacheArrayIndex(key);
+        var cache = this.loadedSectionCache[index];
+        final var lock = this.locks[index];
+        VolatileHolder<WorldSection> holder = null;
+        boolean isLoader = false;
+        WorldSection section = null;
+
+        {
+            long stamp = lock.readLock();
+            try {
+                holder = cache.get(key);
+                if (holder != null) {//Return already loaded entry
+                    section = holder.obj;
+                    if (section != null) {
+                        section.acquire();
+                        lock.unlockRead(stamp);
+                        stamp = 0;
+                        return section;
+                    }
+                    lock.unlockRead(stamp);
+                    stamp = 0;
+                } else {//Try to create holder
+                    holder = new VolatileHolder<>();
+                    long ws = lock.tryConvertToWriteLock(stamp);
+                    if (ws == 0) {//Failed to convert, unlock read and get write
+                        lock.unlockRead(stamp);
+                        stamp = lock.writeLock();
+                    } else {
+                        stamp = ws;
+                    }
+                    var eHolder = cache.putIfAbsent(key, holder);//We put if absent because on failure to convert to write, it leaves race condition
+                    lock.unlockWrite(stamp);
+                    stamp = 0;
+                    if (eHolder == null) {//We are the loader
+                        isLoader = true;
+                    } else {
+                        holder = eHolder;
+                    }
+                }
+            } finally {
+                if (stamp != 0) {
+                    lock.unlock(stamp);
+                }
+            }
+        }
+
+        if (isLoader) {
+            this.loadedSections.incrementAndGet();
+            WorldSection removal = null;
+            long stamp2 = lock.readLock();
+            try {
+                long stamp = this.lruLock.writeLock();
+                try {
+                    section = this.lruSecondaryCache.remove(key);
+
+                    if (section == null && (!this.lruSecondaryCache.isEmpty()) && this.lruSize+100<this.lruSecondaryCache.size()+this.getLoadedCacheCount()) {//Add a self clamping lru case for when there are alot of loaded sections
+                        removal = this.lruSecondaryCache.removeFirst();
+                    }
+                } finally {
+                    this.lruLock.unlockWrite(stamp);
+                }
+                if (section != null) {
+                    section.primeForReuse();
+                    section.acquire(1);
+                }
+            } finally {
+                //Guard against leaking the shard read lock if section.acquire() throws.
+                lock.unlockRead(stamp2);
+            }
+
+            if (removal != null) {
+                removal._releaseArray();
+            }
+        } else {
+            VolatileHolder.PRE_ACQUIRE_COUNT.getAndAdd(holder, 1);
+        }
+
+        //If this thread was the one to create the reference then its the thread to load the section
+        if (isLoader) {
+            int status = 0;
+            if (section == null) {//Secondary cache miss
+                section = new WorldSection(WorldEngine.getLevel(key),
+                        WorldEngine.getX(key),
+                        WorldEngine.getY(key),
+                        WorldEngine.getZ(key),
+                        this);
+
+                status = this.loader.load(section);
+
+                if (status < 0) {
+                    Logger.error("Unable to load section " + section.key + " setting to air");
+                    status = 1;
+                }
+
+                if (status == 1) {
+                    int sky = 15;
+                    int block = 0;
+                    section.setUniform(Mapper.composeMappingId((byte) (sky|(block<<4)),0,0));
+                    me.cortex.voxy.commonImpl.PerfStats.sectionUniformKept.increment();
+                }
+                section.acquire(1);
+            }
+            int preAcquireCount = (int) VolatileHolder.PRE_ACQUIRE_COUNT.getAndSet(holder, 0);
+            section.acquire(preAcquireCount);//pre acquire amount
+            VolatileHolder.POST_ACQUIRE_COUNT.set(holder, preAcquireCount);
+
+
+            VarHandle.storeStoreFence();//Do not reorder setting this object
+            holder.obj = section;
+            VarHandle.releaseFence();
+            if (nullOnEmpty && status == 1) {//If its air return null as stated, release the section aswell
+                section.release();
+                return null;
+            }
+            return section;
+        } else {
+            VarHandle.fullFence();
+            while ((section = holder.obj) == null) {
+                VarHandle.fullFence();
+                Thread.onSpinWait();
+                Thread.yield();
+            }
+
+            //Try to acquire a pre lock
+            if (0<((int)VolatileHolder.POST_ACQUIRE_COUNT.getAndAdd(holder, -1))) {
+                //We managed to acquire one of the pre locks, so just return the section
+                return section;
+            } else {
+                {//Dont think need to lock here
+                    if (section.tryAcquire()) {
+                        return section;
+                    }
+                }
+
+                //We failed everything, try get it again
+                return this.acquire(key, nullOnEmpty);
+            }
+        }
+    }
+
+    void tryUnload(WorldSection section, int hints) {
+        if (this.engine != null) this.engine.lastActiveTime = System.currentTimeMillis();
+        if (section.shouldSave()&&this.engine!=null) {
+            if (section.tryAcquire()) {
+                VarHandle.loadLoadFence();
+                if (section.shouldSave()) {//If we should try enqueue
+                    if (!this.engine.saveSection(section, false, true)) {
+                        //we didnt enqueue the section in the save queue so we must unload it manually
+                        section.release(true, hints);
+                    } else {
+                        //section is queued, and we gave it the acquired ref
+                        return;
+                    }
+                } else {
+                    //Lost the race to the save queue - retry the unload pipeline
+                    section.release(true, hints);
+                }
+            } else if (section.shouldSave()) {
+                Logger.error("Failed to acquire a section that still needs saving - this is really bad");
+            }
+            return;
+        }
+
+        if (section.getRefCount() != 0) {
+            return;
+        }
+        int index = this.getCacheArrayIndex(section.key);
+        final var cache = this.loadedSectionCache[index];
+        WorldSection sec = null;
+        final var lock = this.locks[index];
+        long stamp = lock.writeLock();
+        boolean shouldRetryExit = false;
+        try {
+            //A ref acquired between the earlier check and taking the shard lock means someone is
+            //using the section - bail before touching the cache
+            if (section.getRefCount() != 0) {
+                return;
+            }
+            VarHandle.loadLoadFence();
+            if (this.engine != null && section.shouldSave()) {//Last call for saving
+                if (section.tryAcquire()) {
+                    if (!this.engine.saveSection(section, true, true)) {//not allowed to block as we are in a lock
+                        //Could not enqueue while holding the shard lock: always retry the unload
+                        //pipeline (an in-lock unload would deadlock; the retry runs it unlocked)
+                        shouldRetryExit = true;
+                        section.release(false, hints);//Special: no unload here, the retry handles it
+                    }
+
+
+                } else {
+                    throw new IllegalStateException("Section was dirty but is also unloaded, this is very bad");
+                }
+            }
+
+            if (shouldRetryExit) {
+                lock.unlockWrite(stamp);
+                stamp = 0;
+                //retry
+                this.tryUnload(section, hints);
+                return;
+            }
+
+            if (section.getRefCount() == 0 && section.trySetFreed()) {
+                var cached = cache.remove(section.key);
+                var obj = cached.obj;
+                if (obj == null) {
+                    throw new IllegalStateException("This should be impossible: " + WorldEngine.pprintPos(section.key) + " secObj: " + System.identityHashCode(section));
+                }
+                if (obj != section) {
+                    throw new IllegalStateException("Removed section not the same as the referenced section in the cache: cached: " + obj + " got: " + section + " A: " + WorldSection.ATOMIC_STATE_HANDLE.get(obj) + " B: " +WorldSection.ATOMIC_STATE_HANDLE.get(section));
+                }
+                sec = section;
+            }
+
+            WorldSection aa = null;
+            if (sec != null) {
+                if ((hints & WorldSection.RELEASE_HINT_DONT_CACHE) != 0) {
+                    lock.unlockWrite(stamp);
+                    stamp = 0;
+                    aa = sec;
+                } else {
+                    long stamp2 = this.lruLock.writeLock();
+                    try {
+                        lock.unlockWrite(stamp);
+                        stamp = 0;
+                        WorldSection a = this.lruSecondaryCache.put(section.key, section);
+                        if (a != null) {
+                            throw new IllegalStateException("duplicate sections in cache is impossible");
+                        }
+                        //If cache is bigger than its ment to be, remove the least recently used and free it
+                        if (this.lruSize < this.lruSecondaryCache.size()) {
+                            aa = this.lruSecondaryCache.removeFirst();
+                        }
+                    } finally {
+                        this.lruLock.unlockWrite(stamp2);
+                    }
+                }
+            } else {
+                lock.unlockWrite(stamp);
+                stamp = 0;
+            }
+
+
+            if (aa != null) {
+                aa._releaseArray();
+            }
+
+            if (sec != null) {
+                this.loadedSections.decrementAndGet();
+            }
+        } finally {
+            if (stamp != 0) {
+                lock.unlockWrite(stamp);
+            }
+        }
+    }
+
+    private int getCacheArrayIndex(long pos) {
+        return (int) (mixStafford13(pos) & (this.loadedSectionCache.length-1));
+    }
+
+    public static long mixStafford13(long seed) {
+        seed = (seed ^ seed >>> 30) * -4658895280553007687L;
+        seed = (seed ^ seed >>> 27) * -7723592293110705685L;
+        return seed ^ seed >>> 31;
+    }
+
+    public int getLoadedCacheCount() {
+        return this.loadedSections.get();
+    }
+
+    public int getSecondaryCacheSize() {
+        return this.lruSecondaryCache.size();
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        var tracker = new ActiveSectionTracker(6, a->0, 2<<10);
+        var bean = tracker.acquire(0, 0, 0, 9, false);
+        var bean2 = tracker.acquire(1, 0, 0, 0, false);
+        System.out.println("Target obj:" + System.identityHashCode(bean2));
+        bean2.release();
+        Thread[] ts = new Thread[10];
+        for (int i = 0; i < ts.length;i++) {
+            int tid = i;
+            ts[i] = new Thread(()->{
+                try {
+                    for (int j = 0; j < 5000; j++) {
+                        if (true) {
+                            var section = tracker.acquire(0, 0, 0, 0, false);
+                            section.acquire();
+                            var section2 = tracker.acquire(1, 0, 0, 0, false);
+                            section.release();
+                            section.release();
+                            section2.release();
+                        }
+                        if (true) {
+
+                            var section = tracker.acquire(0, 0, 0, 0, false);
+                            var section2 = tracker.acquire(1, 0, 0, 0, false);
+                            section2.release();
+                            section.release();
+                        }
+                        if (true) {
+                            tracker.acquire(1, 0, 0, 0, false).release();
+                        }
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException("Thread " + tid, e);
+                }
+            });
+            ts[i].start();
+        }
+        for (var t : ts) {
+            t.join();
+        }
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/other/BeaconIndex.java ===
+========================================================================
+package me.cortex.voxy.common.world.other;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import me.cortex.voxy.common.config.section.SectionStorage;
+import me.cortex.voxy.common.Logger;
+import net.minecraft.core.BlockPos;
+
+import java.nio.ByteBuffer;
+
+public final class BeaconIndex {
+    public static final String TABLE = "beacons";
+    private static final byte FORMAT = 1;
+
+    private final SectionStorage storage;
+    private final boolean persistent;
+    //Section key -> packed local positions. Written from ingest workers, read from the render thread.
+    private final Long2ObjectMap<short[]> sections = Long2ObjectMaps.synchronize(new Long2ObjectOpenHashMap<>());
+
+    public BeaconIndex(SectionStorage storage) {
+        this.storage = storage;
+        this.persistent = storage.supportsAuxTable(TABLE);
+        if (this.persistent) {
+            this.load();
+        }
+    }
+
+    private void load() {
+        int[] count = new int[1];
+        try {
+            this.storage.forEachAux(TABLE, (key, value) -> {
+                short[] locals = decode(value);
+                if (locals != null && locals.length != 0) {
+                    this.sections.put(key, locals);
+                    count[0] += locals.length;
+                }
+            });
+        } catch (Throwable t) {
+            Logger.error("Reading the beacon index; continuing without it", t);
+            this.sections.clear();
+            return;
+        }
+        if (count[0] != 0) {
+            Logger.info("Loaded " + count[0] + " beacon(s) across " + this.sections.size() + " section(s)");
+        }
+    }
+
+    //Membership changes, delivered as world positions on the ingest worker that made them. The
+    //listener must not call back into this index and must not block - it runs inside the scan path.
+    public interface ChangeListener {
+        void onBeaconAdded(int x, int y, int z);
+
+        void onBeaconRemoved(int x, int y, int z);
+    }
+
+    private volatile ChangeListener listener;
+
+    public void setListener(ChangeListener listener) {
+        this.listener = listener;
+    }
+
+    public void setSection(int sx, int sy, int sz, short[] packedLocals) {
+        long key = BlockPos.asLong(sx, sy, sz);
+        if (packedLocals == null || packedLocals.length == 0) {
+            //Only touch the store if we had something here: the common case is a section that never held a
+            //beacon and never will, and issuing a delete for each of those would swamp the write path.
+            short[] old = this.sections.remove(key);
+            if (old != null) {
+                if (this.persistent) {
+                    this.storage.deleteAux(TABLE, key);
+                }
+                this.fireDiff(sx, sy, sz, old, null);
+            }
+            return;
+        }
+        short[] old = this.sections.put(key, packedLocals);
+        if (old != null && java.util.Arrays.equals(old, packedLocals)) {
+            return;
+        }
+        if (this.persistent) {
+            this.storage.putAux(TABLE, key, encode(packedLocals));
+        }
+        this.fireDiff(sx, sy, sz, old, packedLocals);
+    }
+
+    private void fireDiff(int sx, int sy, int sz, short[] old, short[] now) {
+        ChangeListener listener = this.listener;
+        if (listener == null) {
+            return;
+        }
+        int ox = sx << 4, oy = sy << 4, oz = sz << 4;
+        if (old != null) {
+            for (short packed : old) {
+                if (now == null || !contains(now, packed)) {
+                    listener.onBeaconRemoved(ox + ((packed >> 8) & 0xF), oy + ((packed >> 4) & 0xF), oz + (packed & 0xF));
+                }
+            }
+        }
+        if (now != null) {
+            for (short packed : now) {
+                if (old == null || !contains(old, packed)) {
+                    listener.onBeaconAdded(ox + ((packed >> 8) & 0xF), oy + ((packed >> 4) & 0xF), oz + (packed & 0xF));
+                }
+            }
+        }
+    }
+
+    private static boolean contains(short[] locals, short packed) {
+        for (short local : locals) {
+            if (local == packed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void forEach(BeaconConsumer consumer) {
+        long[] keys;
+        short[][] values;
+        synchronized (this.sections) {
+            int n = this.sections.size();
+            keys = new long[n];
+            values = new short[n][];
+            int i = 0;
+            for (var entry : this.sections.long2ObjectEntrySet()) {
+                keys[i] = entry.getLongKey();
+                values[i] = entry.getValue();
+                i++;
+            }
+        }
+        for (int i = 0; i < keys.length; i++) {
+            long key = keys[i];
+            int ox = BlockPos.getX(key) << 4;
+            int oy = BlockPos.getY(key) << 4;
+            int oz = BlockPos.getZ(key) << 4;
+            for (short packed : values[i]) {
+                consumer.accept(ox + ((packed >> 8) & 0xF), oy + ((packed >> 4) & 0xF), oz + (packed & 0xF));
+            }
+        }
+    }
+
+    public int count() {
+        int total = 0;
+        synchronized (this.sections) {
+            for (var locals : this.sections.values()) {
+                total += locals.length;
+            }
+        }
+        return total;
+    }
+
+    public boolean isPersistent() {
+        return this.persistent;
+    }
+
+    public static short packLocal(int x, int y, int z) {
+        return (short) ((x << 8) | (y << 4) | z);
+    }
+
+    private static byte[] encode(short[] locals) {
+        var buff = ByteBuffer.allocate(2 + locals.length * 2);
+        buff.put(FORMAT);
+        buff.put((byte) Math.min(locals.length, 255));
+        for (short local : locals) {
+            buff.putShort(local);
+        }
+        return buff.array();
+    }
+
+    private static short[] decode(byte[] value) {
+        if (value == null || value.length < 2 || value[0] != FORMAT) {
+            return null;
+        }
+        int count = value[1] & 0xFF;
+        if (value.length < 2 + count * 2) {
+            return null;
+        }
+        var buff = ByteBuffer.wrap(value, 2, count * 2);
+        short[] locals = new short[count];
+        for (int i = 0; i < count; i++) {
+            locals[i] = buff.getShort();
+        }
+        return locals;
+    }
+
+    public interface BeaconConsumer {
+        void accept(int x, int y, int z);
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/other/BeaconScanner.java ===
+========================================================================
+package me.cortex.voxy.common.world.other;
+
+import me.cortex.voxy.common.Logger;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+
+public final class BeaconScanner {
+    private BeaconScanner() {}
+
+    public static void scan(BeaconIndex index, LevelChunkSection section, int sx, int sy, int sz) {
+        try {
+            if (!section.maybeHas(state -> state.is(Blocks.BEACON))) {
+                //Still reported: the section may have held one until this ingest, and the index is keyed
+                //per section precisely so that "nothing here" is a meaningful answer.
+                index.setSection(sx, sy, sz, null);
+                return;
+            }
+
+            short[] found = null;
+            int count = 0;
+            for (int y = 0; y < 16; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        if (!section.getBlockState(x, y, z).is(Blocks.BEACON)) {
+                            continue;
+                        }
+                        if (found == null) {
+                            found = new short[8];
+                        } else if (count == found.length) {
+                            //A section packed edge to edge with beacons is 4096, but the count is stored
+                            //in a byte and nothing sane approaches either number
+                            if (count == 255) {
+                                Logger.warn("Section " + sx + "," + sy + "," + sz + " holds more than 255 beacons; indexing the first 255");
+                                y = 16; z = 16; break;
+                            }
+                            var grown = new short[Math.min(found.length * 2, 255)];
+                            System.arraycopy(found, 0, grown, 0, count);
+                            found = grown;
+                        }
+                        found[count++] = BeaconIndex.packLocal(x, y, z);
+                    }
+                }
+            }
+
+            if (count == 0) {
+                index.setSection(sx, sy, sz, null);
+                return;
+            }
+            var exact = new short[count];
+            System.arraycopy(found, 0, exact, 0, count);
+            index.setSection(sx, sy, sz, exact);
+        } catch (Throwable t) {
+            //Ingest runs third-party block code and holds a world ref; losing the index for one section is
+            //not worth taking the section, or the ref, with it
+            Logger.error("Scanning section " + sx + "," + sy + "," + sz + " for beacons", t);
+        }
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/other/Mapper.java ===
+========================================================================
+package me.cortex.voxy.common.world.other;
+
+import com.mojang.serialization.Dynamic;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.config.IMappingStorage;
+import me.cortex.voxy.commonImpl.compat.DomumOrnamentumCompat;
+import me.cortex.voxy.common.world.other.Mapper.BiomeEntry;
+import me.cortex.voxy.common.world.other.Mapper.StateEntry;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.util.datafix.fixes.References;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+
+import org.lwjgl.system.MemoryUtil;
+
+/** 管理方块状态、生物群系和变体 ID，并编码为渲染器使用的 64 位体素值。 */
+public class Mapper {
+    private static final long SURFACE_CARRIER_BLOCK_MASK = (1L << 20) - 1L;
+    private static final long SURFACE_CARRIER_FLAG = 1L << 20;
+    private static final long SURFACE_CARRIER_MASK = SURFACE_CARRIER_FLAG | SURFACE_CARRIER_BLOCK_MASK;
+    private static final int BLOCK_STATE_TYPE = 1;
+    private static final int BIOME_TYPE = 2;
+
+    private final IMappingStorage storage;
+    public static final long UNKNOWN_MAPPING = -1;
+    public static final long AIR = 0;
+
+    private final ReentrantLock blockLock = new ReentrantLock();
+    private final ConcurrentHashMap<BlockState, StateEntry> block2stateEntry = new ConcurrentHashMap<>(2000,0.75f, 10);
+    private final ConcurrentHashMap<VariantStateKey, StateEntry> variantBlock2stateEntry = new ConcurrentHashMap<>(2000,0.75f, 10);
+    private final ObjectArrayList<StateEntry> blockId2stateEntry = new ObjectArrayList<>();
+
+
+    private final ReentrantLock biomeLock = new ReentrantLock();
+    private final ConcurrentHashMap<String, BiomeEntry> biome2biomeEntry = new ConcurrentHashMap<>(2000,0.75f, 10);
+    private final ObjectArrayList<BiomeEntry> biomeId2biomeEntry = new ObjectArrayList<>();
+
+    private Consumer<StateEntry> newStateCallback;
+    private Consumer<BiomeEntry> newBiomeCallback;
+
+    private record VariantStateKey(BlockState state, String variantType, String variantKey) { }
+
+    public Mapper(IMappingStorage storage) {
+        this.storage = storage;
+        //Insert air since its a special entry (index 0)
+        var airEntry = new StateEntry(0, Blocks.AIR.defaultBlockState());
+        this.block2stateEntry.put(airEntry.state, airEntry);
+        this.blockId2stateEntry.add(airEntry);
+
+        this.loadFromStorage();
+    }
+
+
+    // ---- 64 位体素编码 -----------------------------------------------
+
+    public static boolean isAir(long id) {
+        //Note: air can mean void, cave or normal air, as the block state is remapped during ingesting
+        return (id&(((1L<<20)-1)<<27)) == 0;
+    }
+
+    public static int isNotAirInt(long id) {
+        return Math.min(getBlockId(id), 1);
+    }
+
+    public static int getBlockId(long id) {
+        return (int) ((id>>27)&((1<<20)-1));
+    }
+
+    public static int getBiomeId(long id) {
+        return (int) ((id>>47)&0x1FF);
+    }
+
+    public static int getLightId(long id) {
+        return (int) ((id>>56)&0xFF);
+    }
+
+    public static long withLight(long id, int light) {
+        return (id&(~(0xFFL<<56)))|(Integer.toUnsignedLong(light&0xFF)<<56);
+    }
+
+    public static long withBlockBiome(long id, int block, int biome) {
+        return (id&(0xFFL<<56))|(Integer.toUnsignedLong(block)<<27)|(Integer.toUnsignedLong(biome)<<47);
+    }
+
+    public static long airWithLight(int light) {
+        return Integer.toUnsignedLong(light&0xFF)<<56;
+    }
+
+    public static long makeSurfaceCarrier(long voxel) {
+        int block = getBlockId(voxel);
+        return (voxel & ~((((1L << 20) - 1L) << 27) | SURFACE_CARRIER_MASK))
+                | SURFACE_CARRIER_FLAG | Integer.toUnsignedLong(block);
+    }
+
+    public static boolean isSurfaceCarrier(long voxel) {
+        return (voxel & SURFACE_CARRIER_FLAG) != 0;
+    }
+
+    public static long clearSurfaceCarrier(long voxel) {
+        return voxel & ~SURFACE_CARRIER_MASK;
+    }
+
+    public static long restoreSurfaceCarrier(long voxel) {
+        int block = (int) (voxel & SURFACE_CARRIER_BLOCK_MASK);
+        return withBlockBiome(voxel, block, getBiomeId(voxel));
+    }
+
+    public static long applySurfaceCarrier(long below, long carrier) {
+        return withLight(
+                withBlockBiome(below, (int) (carrier & SURFACE_CARRIER_BLOCK_MASK), getBiomeId(carrier)),
+                getLightId(carrier));
+    }
+
+    // ---- 持久化映射 ----------------------------------------------------
+
+    public void setStateCallback(Consumer<StateEntry> stateCallback) {
+        this.newStateCallback = stateCallback;
+    }
+
+    public void setBiomeCallback(Consumer<BiomeEntry> biomeCallback) {
+        this.newBiomeCallback = biomeCallback;
+    }
+
+    private void loadFromStorage() {
+        // SharedConstants.getGameVersion().dataVersion().id()
+        // then use this to create an update path instead
+
+        var mappings = this.storage.getIdMappingsData();
+        List<StateEntry> sentries = new ArrayList<>();
+        List<BiomeEntry> bentries = new ArrayList<>();
+
+        boolean[] forceResave = new boolean[1];
+        for (var entry : mappings.int2ObjectEntrySet()) {
+            int entryType = entry.getIntKey()>>>30;
+            int id = entry.getIntKey() & ((1<<30)-1);
+            if (entryType == BLOCK_STATE_TYPE) {
+                var sentry = StateEntry.deserialize(id, entry.getValue(), forceResave);
+                if (id == 0) {
+                    //The canonical air entry is created before storage is read.
+                    continue;
+                }
+
+                sentries.add(sentry);
+                if (sentry.state.isAir()) {
+                    //Keep the numeric mapping slot so old voxel data remains valid, but do not
+                    //replace a removed mod block with an unrelated random registry entry.
+                    forceResave[0] = true;
+                    Logger.warn("Stored block-state mapping " + id + " is unavailable and will render as air");
+                    continue;
+                }
+
+                if (sentry.isVariant()) {
+                    this.variantBlock2stateEntry.putIfAbsent(
+                            new VariantStateKey(sentry.state, sentry.variantType, sentry.variantKey), sentry);
+                    DomumOrnamentumCompat.restoreVariant(
+                            this, sentry.id, sentry.state, sentry.variantType, sentry.variantData);
+                    me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.restoreVariant(
+                            this, sentry.id, sentry.state, sentry.variantType, sentry.variantData);
+                    me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.restoreVariant(
+                            this, sentry.id, sentry.state, sentry.variantType, sentry.variantData);
+                    continue;
+                }
+
+                var oldEntry = this.block2stateEntry.putIfAbsent(sentry.state, sentry);
+                if (oldEntry != null && !DomumOrnamentumCompat.isDomumState(sentry.state)) {
+                    Logger.warn("Multiple mappings for blockstate " + sentry.state + ": "
+                            + oldEntry.id + " and " + sentry.id);
+                }
+            } else if (entryType == BIOME_TYPE) {
+                var bentry = BiomeEntry.deserialize(id, entry.getValue());
+                bentries.add(bentry);
+                if (this.biome2biomeEntry.put(bentry.biome, bentry) != null) {
+                    throw new IllegalStateException("Multiple mappings for biome entry");
+                }
+            } else {
+                throw new IllegalStateException("Unknown entryType");
+            }
+        }
+
+        //Insert into the arrays
+        sentries.stream().sorted(Comparator.comparing(a->a.id)).forEach(entry -> {
+            if (this.blockId2stateEntry.size() != entry.id) {
+                throw new IllegalStateException("Block entry not ordered");
+            }
+            this.blockId2stateEntry.add(entry);
+        });
+
+        bentries.stream().sorted(Comparator.comparing(a->a.id)).forEach(entry -> {
+            if (this.biomeId2biomeEntry.size() != entry.id) {
+                throw new IllegalStateException("Biome entry not ordered. got " + entry.biome + " with id " + entry.id + " expected id " + this.biomeId2biomeEntry.size());
+            }
+            this.biomeId2biomeEntry.add(entry);
+        });
+
+        if (forceResave[0]) {
+            Logger.warn("Forced state resave triggered");
+            this.forceResaveStates();
+        }
+    }
+
+    // ---- 状态/生物群系查询与注册 --------------------------------------
+
+    public final int getBlockStateCount() {
+        return this.blockId2stateEntry.size();
+    }
+
+    private StateEntry registerNewBlockState(BlockState state) {
+        this.blockLock.lock();
+        var entry = this.block2stateEntry.get(state);
+        if (entry != null) {
+            this.blockLock.unlock();
+            return entry;
+        }
+
+        entry = new StateEntry(this.blockId2stateEntry.size(), state);
+        this.blockId2stateEntry.add(entry);
+        this.block2stateEntry.put(state, entry);
+        this.blockLock.unlock();
+
+        this.persistStateEntry(entry);
+
+        if (this.newStateCallback!=null)this.newStateCallback.accept(entry);
+        return entry;
+    }
+
+    private void persistStateEntry(StateEntry entry) {
+        byte[] serialized = entry.serialize();
+        ByteBuffer buffer = MemoryUtil.memAlloc(serialized.length);
+        try {
+            buffer.put(serialized).rewind();
+            this.storage.putIdMapping(entry.id | (BLOCK_STATE_TYPE << 30), buffer);
+        } finally {
+            MemoryUtil.memFree(buffer);
+        }
+    }
+
+    private BiomeEntry registerNewBiome(String biome) {
+        this.biomeLock.lock();
+        var entry = this.biome2biomeEntry.get(biome);
+        if (entry != null) {
+            this.biomeLock.unlock();
+            return entry;
+        }
+        entry = new BiomeEntry(this.biomeId2biomeEntry.size(), biome);
+        this.biomeId2biomeEntry.add(entry);
+        this.biome2biomeEntry.put(biome, entry);
+        this.biomeLock.unlock();
+
+        byte[] serialized = entry.serialize();
+        ByteBuffer buffer = MemoryUtil.memAlloc(serialized.length);
+        buffer.put(serialized);
+        buffer.rewind();
+        this.storage.putIdMapping(entry.id | (BIOME_TYPE<<30), buffer);
+        MemoryUtil.memFree(buffer);
+
+        if (this.newBiomeCallback!=null)this.newBiomeCallback.accept(entry);
+        return entry;
+    }
+
+
+    public long getBaseId(byte light, BlockState state, Holder<Biome> biome) {
+        if (state.isAir()) return Byte.toUnsignedLong(light) <<56;//Special case and fast return for air, dont care about the biome
+        return composeMappingId(light, this.getIdForBlockState(state), this.getIdForBiome(biome));
+    }
+
+    public BlockState getBlockStateFromBlockId(int blockId) {
+        return this.stateEntryForRenderId(blockId).state;
+    }
+
+    private StateEntry stateEntryForRenderId(int blockId) {
+        if (blockId < this.blockId2stateEntry.size()) {
+            return this.blockId2stateEntry.get(blockId);
+        }
+        if (blockId == SeasonalIdSpace.VIRTUAL_ICE_ID) {
+            return SeasonalIdSpace.virtualIceEntry();
+        }
+        int real = SeasonalIdSpace.decode(this, blockId);
+        return this.blockId2stateEntry.get(real);//An unresolvable id throws here like any unknown id
+    }
+
+    public BiomeEntry getBiomeEntry(int biomeId) {
+        this.biomeLock.lock();
+        try {
+            return biomeId >= 0 && biomeId < this.biomeId2biomeEntry.size()
+                    ? this.biomeId2biomeEntry.get(biomeId) : null;
+        } finally {
+            this.biomeLock.unlock();
+        }
+    }
+
+    public int getIdForBlockState(BlockState state) {
+        if (state.isAir()) {
+            return 0;
+        }
+        var mapping = this.block2stateEntry.get(state);
+        if (mapping == null) {
+            mapping = this.registerNewBlockState(state);
+        }
+        return mapping.id;
+    }
+
+    public int getIdForBlockStateVariant(BlockState state, String variantType,
+                                              String variantKey, CompoundTag variantData) {
+        if (state.isAir()) {
+            return 0;
+        }
+        if (variantKey == null || variantKey.isEmpty()) {
+            return this.getIdForBlockState(state);
+        }
+
+        var key = new VariantStateKey(state, variantType, variantKey);
+        var mapping = this.variantBlock2stateEntry.get(key);
+        if (mapping != null) {
+            return mapping.id;
+        }
+
+        this.blockLock.lock();
+        try {
+            mapping = this.variantBlock2stateEntry.get(key);
+            if (mapping != null) {
+                return mapping.id;
+            }
+
+            mapping = new StateEntry(this.blockId2stateEntry.size(), state,
+                    variantType, variantKey, variantData);
+            this.blockId2stateEntry.add(mapping);
+            this.variantBlock2stateEntry.put(key, mapping);
+        } finally {
+            this.blockLock.unlock();
+        }
+
+        this.persistStateEntry(mapping);
+        if (this.newStateCallback != null) {
+            this.newStateCallback.accept(mapping);
+        }
+        return mapping.id;
+    }
+
+    public int getBlockStateOpacity(long mappingId) {
+        return this.getBlockStateOpacity(getBlockId(mappingId));
+    }
+
+    public int getBlockStateOpacity(int blockId) {
+        return this.stateEntryForRenderId(blockId).opacity;
+    }
+
+    public int getIdForBiome(Holder<Biome> biome) {
+        String biomeId = biome.unwrapKey().get().location().toString();
+        var entry = this.biome2biomeEntry.get(biomeId);
+        if (entry == null) {
+            entry = this.registerNewBiome(biomeId);
+        }
+        return entry.id;
+    }
+
+    public static long composeMappingId(byte light, int blockId, int biomeId) {
+        if (blockId == AIR) {//Dont care about biome for air
+            return Byte.toUnsignedLong(light)<<56;
+        }
+        return (Byte.toUnsignedLong(light)<<56)|(Integer.toUnsignedLong(biomeId) << 47)|(Integer.toUnsignedLong(blockId)<<27);
+    }
+
+    // ---- 存储维护与生命周期 -------------------------------------------
+
+    public StateEntry[] getStateEntries() {
+        this.blockLock.lock();
+        var set = new ArrayList<>(this.blockId2stateEntry);
+        StateEntry[] out = new StateEntry[set.size()];
+        int i = 0;
+        for (var entry : set) {
+            if (entry.id != i++) {
+                throw new IllegalStateException();
+            }
+            out[i-1] = entry;
+        }
+        this.blockLock.unlock();
+        return out;
+    }
+
+    public BiomeEntry[] getBiomeEntries() {
+        this.biomeLock.lock();
+        var set = new ArrayList<>(this.biomeId2biomeEntry);
+        BiomeEntry[] out = new BiomeEntry[set.size()];
+        int i = 0;
+        for (var entry : set) {
+            if (entry.id != i++) {
+                throw new IllegalStateException();
+            }
+            out[i-1] = entry;
+        }
+        this.biomeLock.unlock();
+        return out;
+    }
+
+    public void forceResaveStates() {
+        var blocks = new ArrayList<>(this.blockId2stateEntry);
+        var biomes = new ArrayList<>(this.biome2biomeEntry.values());
+
+
+        for (var entry : blocks) {
+            if (entry.state.isAir() && entry.id == 0) {
+                continue;
+            }
+            if (this.blockId2stateEntry.indexOf(entry) != entry.id) {
+                throw new IllegalStateException("State Id NOT THE SAME, very critically bad. arr:" + this.blockId2stateEntry.indexOf(entry) + " entry: " + entry.id);
+            }
+            this.persistStateEntry(entry);
+        }
+
+        for (var entry : biomes) {
+            if (this.biomeId2biomeEntry.indexOf(entry) != entry.id) {
+                throw new IllegalStateException("Biome Id NOT THE SAME, very critically bad");
+            }
+
+            byte[] serialized = entry.serialize();
+            ByteBuffer buffer = MemoryUtil.memAlloc(serialized.length);
+            buffer.put(serialized);
+            buffer.rewind();
+            this.storage.putIdMapping(entry.id | (BIOME_TYPE<<30), buffer);
+            MemoryUtil.memFree(buffer);
+        }
+
+        this.storage.flush();
+    }
+
+    public void close() {
+        DomumOrnamentumCompat.closeMapper(this);
+        me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.closeMapper(this);
+        me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.closeMapper(this);
+    }
+
+
+    /** 一个可持久化的方块状态映射，包括可选的兼容模组变体信息。 */
+    public static final class StateEntry {
+        public final int id;
+        public final BlockState state;
+        public final int opacity;
+        public final String variantType;
+        public final String variantKey;
+        public final CompoundTag variantData;
+
+        public StateEntry(int id, BlockState state) {
+            this(id, state, null, null, null);
+        }
+
+        public StateEntry(int id, BlockState state, String variantType,
+                          String variantKey, CompoundTag variantData) {
+            this.id = id;
+            this.state = state;
+            this.variantType = variantType;
+            this.variantKey = variantKey;
+            this.variantData = variantData == null ? null : variantData.copy();
+            //Override opacity of leaves to be solid
+            if (state.getBlock() instanceof LeavesBlock) {
+                this.opacity = 15;
+            } else {
+                this.opacity = state.getLightBlock(new BlockGetter() {
+
+                    @Override
+                    public int getHeight() {
+                        return 0;
+                    }
+
+                    @Override
+                    public int getMinBuildHeight() {
+                        return 0;
+                    }
+
+                    @Override
+                    public BlockEntity getBlockEntity(BlockPos arg0) {
+                        return null;
+                    }
+
+                    @Override
+                    public BlockState getBlockState(BlockPos blockPos) {
+                        return state;
+                    }
+
+                    @Override
+                    public FluidState getFluidState(BlockPos blockPos) {
+                        return state.getFluidState();
+                    }
+                    
+                }, BlockPos.ZERO);
+            }
+        }
+
+        public boolean isVariant() {
+            return this.variantType != null && this.variantKey != null;
+        }
+
+        public byte[] serialize() {
+            try {
+                var serialized = new CompoundTag();
+                serialized.putInt("id", this.id);
+                serialized.put("block_state", BlockState.CODEC.encodeStart(NbtOps.INSTANCE, this.state).result().get());
+                if (this.isVariant()) {
+                    serialized.putString("variant_type", this.variantType);
+                    serialized.putString("variant_key", this.variantKey);
+                    if (this.variantData != null) {
+                        serialized.put("variant_data", this.variantData.copy());
+                    }
+                }
+                var out = new ByteArrayOutputStream();
+                NbtIo.writeCompressed(serialized, out);
+                return out.toByteArray();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        private static StateEntry airReplacement(int id, boolean[] forceResave, String message, Throwable cause) {
+            forceResave[0] = true;
+            if (cause == null) {
+                Logger.warn(message + "; mapping id " + id + " will use air");
+            } else {
+                Logger.error(message + "; mapping id " + id + " will use air", cause);
+            }
+            return new StateEntry(id, Blocks.AIR.defaultBlockState());
+        }
+
+        public static StateEntry deserialize(int id, byte[] data, boolean[] forceResave) {
+            try {
+                var compound = NbtIo.readCompressed(new ByteArrayInputStream(data), NbtAccounter.unlimitedHeap());
+                if (compound.getInt("id") != id) {
+                    return airReplacement(id, forceResave, "Stored block-state id does not match its mapping key", null);
+                }
+
+                var encodedState = compound.getCompound("block_state");
+                String variantType = compound.contains("variant_type") ? compound.getString("variant_type") : null;
+                String variantKey = compound.contains("variant_key") ? compound.getString("variant_key") : null;
+                CompoundTag variantData = compound.contains("variant_data")
+                        ? compound.getCompound("variant_data") : null;
+
+                var decoded = BlockState.CODEC.parse(NbtOps.INSTANCE, encodedState);
+                if (!decoded.isError()) {
+                    return new StateEntry(id, decoded.getOrThrow(), variantType, variantKey, variantData);
+                }
+
+                Logger.info("Stored block state needs data fixing: " + decoded.error().get().message());
+                try {
+                    var upgraded = DataFixers.getDataFixer().update(
+                            References.BLOCK_STATE,
+                            new Dynamic<>(NbtOps.INSTANCE, encodedState),
+                            0,
+                            SharedConstants.getCurrentVersion().getDataVersion().getVersion()).getValue();
+                    decoded = BlockState.CODEC.parse(NbtOps.INSTANCE, upgraded);
+                } catch (RuntimeException fixerFailure) {
+                    return airReplacement(id, forceResave, "Unable to upgrade a stored block state (the source mod may be absent)", fixerFailure);
+                }
+
+                if (decoded.isError()) {
+                    return airReplacement(id, forceResave, "Unable to decode a stored block state after data fixing", null);
+                }
+
+                forceResave[0] = true;
+                Logger.info("Updated stored block state to: " + decoded.getOrThrow());
+                return new StateEntry(id, decoded.getOrThrow(), variantType, variantKey, variantData);
+            } catch (IOException readFailure) {
+                return airReplacement(id, forceResave, "Unable to read a stored block state", readFailure);
+            } catch (RuntimeException decodeFailure) {
+                return airReplacement(id, forceResave, "Unexpected error while reading a stored block state", decodeFailure);
+            }
+        }
+    }
+
+    /** 一个可持久化的生物群系映射条目。 */
+    public static final class BiomeEntry {
+        public final int id;
+        public final String biome;
+
+        public BiomeEntry(int id, String biome) {
+            this.id = id;
+            this.biome = biome;
+        }
+
+        public byte[] serialize() {
+            try {
+                var serialized = new CompoundTag();
+                serialized.putInt("id", this.id);
+                serialized.putString("biome_id", this.biome);
+                var out = new ByteArrayOutputStream();
+                NbtIo.writeCompressed(serialized, out);
+                return out.toByteArray();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public static BiomeEntry deserialize(int id, byte[] data) {
+            try {
+                var compound = NbtIo.readCompressed(new ByteArrayInputStream(data), NbtAccounter.unlimitedHeap());
+                if (compound.getInt("id") != id) {
+                    throw new IllegalStateException("Encoded id != expected id");
+                }
+                String biome = compound.getString("biome_id");
+                return new BiomeEntry(id, biome);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/other/Mipper.java ===
+========================================================================
+package me.cortex.voxy.common.world.other;
+
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
+
+import java.util.Arrays;
+
+import static me.cortex.voxy.common.world.other.Mapper.withLight;
+
+/** Selects a representative child when an eight-voxel cube becomes one parent voxel. */
+public final class Mipper {
+    private static final int[] CUBE_INDEX_TO_Y = {0, 0, 0, 0, 1, 1, 1, 1};
+    private static final int META_FLUID = 1 << 4;
+    private static final int META_PURE_FLUID = 1 << 5;
+    private static final int META_TERRAIN_AIR = 1 << 6;
+    private static final long BLOCK_ID_MASK = ((1L << 20) - 1L) << 27;
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
+    private Mipper() {
+    }
+
+    private static int metadata(Scratch scratch, Mapper mapper, int blockId) {
+        if (scratch.mapper != mapper) {
+            scratch.mapper = mapper;
+            Arrays.fill(scratch.metadata, (byte) -1);
+        }
+        if (blockId >= scratch.metadata.length) {
+            int oldLength = scratch.metadata.length;
+            int newLength = oldLength;
+            while (newLength <= blockId) newLength <<= 1;
+            scratch.metadata = Arrays.copyOf(scratch.metadata, newLength);
+            Arrays.fill(scratch.metadata, oldLength, newLength, (byte) -1);
+        }
+        byte cached = scratch.metadata[blockId];
+        if (cached != -1) return Byte.toUnsignedInt(cached);
+
+        var state = mapper.getBlockStateFromBlockId(blockId);
+        int value = Math.clamp(mapper.getBlockStateOpacity(blockId), 0, 15);
+        if (state.isAir()) value |= META_TERRAIN_AIR;
+        if (!state.getFluidState().isEmpty()) value |= META_FLUID;
+        if (isPureFluid(state)) value |= META_PURE_FLUID;
+        scratch.metadata[blockId] = (byte) value;
+        return value;
+    }
+
+    private static boolean isPureFluid(BlockState state) {
+        if (state.getBlock() instanceof LiquidBlock) {
+            return true;
+        }
+        var fluidState = state.getFluidState();
+        return !fluidState.isEmpty() && fluidState.createLegacyBlock().getBlock() == state.getBlock();
+    }
+
+    private static long uniformBlock(long i000, long i100, long i001, long i101,
+                                     long i010, long i110, long i011, long i111,
+                                     Mapper mapper) {
+        int l000 = Mapper.getLightId(i000);
+        int l100 = Mapper.getLightId(i100);
+        int l001 = Mapper.getLightId(i001);
+        int l101 = Mapper.getLightId(i101);
+        int l010 = Mapper.getLightId(i010);
+        int l110 = Mapper.getLightId(i110);
+        int l011 = Mapper.getLightId(i011);
+        int l111 = Mapper.getLightId(i111);
+
+        int blockLight = ((l000 & 0xF0) + (l100 & 0xF0) + (l001 & 0xF0) + (l101 & 0xF0)
+                + (l010 & 0xF0) + (l110 & 0xF0) + (l011 & 0xF0) + (l111 & 0xF0)) / 8 & 0xF0;
+        int skyLight = Math.max(Math.max(Math.max(l000 & 0x0F, l100 & 0x0F),
+                        Math.max(l001 & 0x0F, l101 & 0x0F)),
+                Math.max(Math.max(l010 & 0x0F, l110 & 0x0F),
+                        Math.max(l011 & 0x0F, l111 & 0x0F)));
+
+        int blockId = Mapper.getBlockId(i000);
+        if (blockId == 0 || (metadata(SCRATCH.get(), mapper, blockId) & META_TERRAIN_AIR) != 0) {
+            return withLight(i111, blockLight | skyLight);
+        }
+
+        long selected = i000;
+        int bestScore = l000;
+        if (l100 > bestScore) { selected = i100; bestScore = l100; }
+        if (l001 > bestScore) { selected = i001; bestScore = l001; }
+        if (l101 > bestScore) { selected = i101; bestScore = l101; }
+        int score = 128 + l010;
+        if (score > bestScore) { selected = i010; bestScore = score; }
+        score = 128 + l110;
+        if (score > bestScore) { selected = i110; bestScore = score; }
+        score = 128 + l011;
+        if (score > bestScore) { selected = i011; bestScore = score; }
+        score = 128 + l111;
+        if (score > bestScore) selected = i111;
+        return selected;
+    }
+
+    private static int pickRepresentative(Scratch scratch, int uniqueIndex,
+                                          int preferredY, boolean requireFluid) {
+        int meta = scratch.uniqueMetadata[uniqueIndex];
+        if (requireFluid && (meta & META_FLUID) == 0) return -1;
+        int bestIndex = -1;
+        int bestScore = Integer.MIN_VALUE;
+        for (int index = 0; index < 8; index++) {
+            if (scratch.stateUniqueIndex[index] != uniqueIndex) continue;
+            int score = CUBE_INDEX_TO_Y[index] == preferredY ? 128 : 0;
+            score += (meta & META_PURE_FLUID) != 0 ? 32 : 0;
+            score += Mapper.getLightId(scratch.states[index]);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIndex = index;
+            }
+        }
+        return bestIndex;
+    }
+
+    private static int downsampleLight(int blockLightSum, int skyLight) {
+        return (blockLightSum / 8 & 0xF0) | skyLight;
+    }
+
+    public static long mip(long i000, long i100, long i001, long i101,
+                           long i010, long i110, long i011, long i111,
+                           Mapper mapper) {
+        long differingBlockBits = (i000 ^ i100) | (i000 ^ i001) | (i000 ^ i101)
+                | (i000 ^ i010) | (i000 ^ i110) | (i000 ^ i011) | (i000 ^ i111);
+        if ((differingBlockBits & BLOCK_ID_MASK) == 0L) {
+            return uniformBlock(i000, i100, i001, i101, i010, i110, i011, i111, mapper);
+        }
+
+        Scratch scratch = SCRATCH.get();
+        long[] states = scratch.states;
+        states[0] = i000;
+        states[1] = i100;
+        states[2] = i001;
+        states[3] = i101;
+        states[4] = i010;
+        states[5] = i110;
+        states[6] = i011;
+        states[7] = i111;
+
+        int uniqueCount = 0;
+        int nonAir = 0;
+        int fluidLayer = -1;
+        int fluidOccupancy = 0;
+        int blockLight = 0;
+        int skyLight = 0;
+
+        //One classification pass over the eight children - this is the hot path of LOD generation, so
+        //do not re-scan them from inside a nested loop.
+        for (int index = 0; index < 8; index++) {
+            long state = states[index];
+            int light = Mapper.getLightId(state);
+            blockLight += light & 0xF0;
+            skyLight = Math.max(skyLight, light & 0x0F);
+            if (Mapper.isAir(state)) {
+                scratch.stateUniqueIndex[index] = -1;
+                continue;
+            }
+
+            int blockId = Mapper.getBlockId(state);
+            int stateMetadata = metadata(scratch, mapper, blockId);
+            if ((stateMetadata & META_TERRAIN_AIR) != 0) {
+                scratch.stateUniqueIndex[index] = -1;
+                continue;
+            }
+
+            nonAir++;
+            int uniqueIndex = 0;
+            while (uniqueIndex < uniqueCount && scratch.uniqueBlockIds[uniqueIndex] != blockId) {
+                uniqueIndex++;
+            }
+            if (uniqueIndex == uniqueCount) {
+                scratch.uniqueBlockIds[uniqueIndex] = blockId;
+                scratch.uniqueCounts[uniqueIndex] = 0;
+                scratch.uniqueHighestY[uniqueIndex] = 0;
+                scratch.uniqueFluidScores[uniqueIndex] = 0;
+                scratch.uniqueMetadata[uniqueIndex] = stateMetadata;
+                uniqueCount++;
+            }
+
+            scratch.stateUniqueIndex[index] = uniqueIndex;
+            scratch.uniqueCounts[uniqueIndex]++;
+            int y = CUBE_INDEX_TO_Y[index];
+            scratch.uniqueHighestY[uniqueIndex] = Math.max(scratch.uniqueHighestY[uniqueIndex], y);
+            if ((scratch.uniqueMetadata[uniqueIndex] & META_FLUID) != 0) {
+                fluidLayer = Math.max(fluidLayer, y);
+                fluidOccupancy++;
+            }
+        }
+
+        if (fluidLayer >= 0 && fluidOccupancy >= 2) {
+            boolean coveredByOpaque = false;
+            int opaqueScore = 0;
+            for (int index = 0; index < 8; index++) {
+                int uniqueIndex = scratch.stateUniqueIndex[index];
+                if (uniqueIndex < 0) continue;
+                int y = CUBE_INDEX_TO_Y[index];
+                int meta = scratch.uniqueMetadata[uniqueIndex];
+                if (y > fluidLayer && (meta & 15) >= 15) {
+                    coveredByOpaque = true;
+                    break;
+                }
+                if (y != fluidLayer) continue;
+                if ((meta & META_FLUID) != 0) {
+                    scratch.uniqueFluidScores[uniqueIndex] +=
+                            (meta & META_PURE_FLUID) != 0 ? 8 : 6;
+                } else if ((meta & 15) >= 15) {
+                    opaqueScore += 6;
+                }
+            }
+
+            if (!coveredByOpaque) {
+                int bestUnique = -1;
+                int bestScore = Integer.MIN_VALUE;
+                for (int uniqueIndex = 0; uniqueIndex < uniqueCount; uniqueIndex++) {
+                    int score = scratch.uniqueFluidScores[uniqueIndex];
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestUnique = uniqueIndex;
+                    }
+                }
+                if (bestUnique >= 0 && bestScore > 0 && opaqueScore <= bestScore) {
+                    int selected = pickRepresentative(scratch, bestUnique, fluidLayer, true);
+                    if (selected >= 0) {
+                        return withLight(states[selected], downsampleLight(blockLight, skyLight));
+                    }
+                }
+            }
+        }
+
+        if (nonAir >= 4) {
+            int bestUnique = -1;
+            int bestScore = Integer.MIN_VALUE;
+            for (int uniqueIndex = 0; uniqueIndex < uniqueCount; uniqueIndex++) {
+                int meta = scratch.uniqueMetadata[uniqueIndex];
+                int score = (scratch.uniqueCounts[uniqueIndex] << 8)
+                        + ((meta & 15) << 3)
+                        + (scratch.uniqueHighestY[uniqueIndex] << 2)
+                        + ((meta & META_FLUID) != 0 ? 2 : 0)
+                        + ((meta & META_PURE_FLUID) != 0 ? 1 : 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestUnique = uniqueIndex;
+                }
+            }
+            if (bestUnique >= 0) {
+                int selected = pickRepresentative(
+                        scratch, bestUnique, scratch.uniqueHighestY[bestUnique], false);
+                if (selected >= 0) {
+                    boolean flatSurfaceTie = nonAir == 4
+                            && scratch.stateUniqueIndex[0] >= 0
+                            && scratch.stateUniqueIndex[1] >= 0
+                            && scratch.stateUniqueIndex[2] >= 0
+                            && scratch.stateUniqueIndex[3] >= 0
+                            && scratch.stateUniqueIndex[4] < 0
+                            && scratch.stateUniqueIndex[5] < 0
+                            && scratch.stateUniqueIndex[6] < 0
+                            && scratch.stateUniqueIndex[7] < 0;
+                    long selectedState = withLight(states[selected], downsampleLight(blockLight, skyLight));
+                    if (flatSurfaceTie) return Mapper.makeSurfaceCarrier(selectedState);
+                    if (nonAir > 4) return selectedState;
+                }
+            }
+        }
+
+        // Do not return an arbitrary solid child when minority occupancy rounded
+        // to air. Maximum skylight also prevents successive mips turning open air black.
+        return withLight(nonAir == 0 ? i111 : 0L, downsampleLight(blockLight, skyLight));
+    }
+
+    private static final class Scratch {
+        private final long[] states = new long[8];
+        private final int[] stateUniqueIndex = new int[8];
+        private final int[] uniqueBlockIds = new int[8];
+        private final int[] uniqueCounts = new int[8];
+        private final int[] uniqueHighestY = new int[8];
+        private final int[] uniqueMetadata = new int[8];
+        private final int[] uniqueFluidScores = new int[8];
+        private byte[] metadata = new byte[256];
+        private Mapper mapper;
+
+        private Scratch() {
+            Arrays.fill(this.metadata, (byte) -1);
+        }
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/other/SeasonalIdSpace.java ===
+========================================================================
+package me.cortex.voxy.common.world.other;
+
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.block.Blocks;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class SeasonalIdSpace {
+    public static final int MAX_BLOCK_ID = 0xFFFFF;
+    public static final int VIRTUAL_ICE_ID = MAX_BLOCK_ID;
+    public static final int FIRST_SEASONAL_ID = 0x80000;
+
+    private SeasonalIdSpace() {}
+
+    public record Entry(int originalBlockId, ResourceLocation modelId, boolean snowy) { }
+
+    //Concurrent maps so the mesh-worker hit paths (getOrCreate on every seasonal-model voxel of
+    //a canopy section, decode on every legacy complement id) never take the class lock; the lock
+    //only serialises id allocation
+    private static final ConcurrentHashMap<Entry, Integer> KEY_TO_ID = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Entry> ID_TO_ENTRY = new ConcurrentHashMap<>();
+    private static int nextId = FIRST_SEASONAL_ID;
+
+    //Lazy: StateEntry's constructor probes the block, which needs registries up
+    private static Mapper.StateEntry virtualIceEntry;
+
+    public static synchronized Mapper.StateEntry virtualIceEntry() {
+        if (virtualIceEntry == null) {
+            virtualIceEntry = new Mapper.StateEntry(VIRTUAL_ICE_ID, Blocks.ICE.defaultBlockState());
+        }
+        return virtualIceEntry;
+    }
+
+    public static int getOrCreate(Mapper mapper, int originalBlockId,
+                                  ResourceLocation modelId, boolean snowy) {
+        var key = new Entry(originalBlockId, modelId, snowy);
+        Integer existing = KEY_TO_ID.get(key);
+        if (existing != null) return existing;
+        synchronized (SeasonalIdSpace.class) {
+            existing = KEY_TO_ID.get(key);
+            if (existing != null) return existing;
+            int count = mapper.getBlockStateCount();
+            if (count >= FIRST_SEASONAL_ID) return originalBlockId;
+            if (nextId >= MAX_BLOCK_ID - count) return originalBlockId;
+            int id = nextId++;
+            //Entry before key: a decoder that can see the id must be able to resolve it
+            ID_TO_ENTRY.put(id, key);
+            KEY_TO_ID.put(key, id);
+            return id;
+        }
+    }
+
+    public static Entry get(int blockId) {
+        return ID_TO_ENTRY.get(blockId);
+    }
+
+    public static int decode(Mapper mapper, int blockId) {
+        int count = mapper.getBlockStateCount();
+        if (blockId < count) return blockId;
+        if (blockId == VIRTUAL_ICE_ID) return blockId;
+        var seasonal = get(blockId);
+        if (seasonal != null) return seasonal.originalBlockId();
+        int complement = MAX_BLOCK_ID - blockId;
+        if (complement >= 0 && complement < count) return complement;
+        return blockId;
+    }
+
+    public static boolean resolvesToState(Mapper mapper, int blockId) {
+        return blockId == VIRTUAL_ICE_ID || decode(mapper, blockId) < mapper.getBlockStateCount();
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/SaveLoadSystem3.java ===
+========================================================================
+package me.cortex.voxy.common.world;
+
+import it.unimi.dsi.fastutil.longs.Long2ShortOpenHashMap;
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.util.MemoryBuffer;
+import me.cortex.voxy.common.util.ThreadLocalMemoryBuffer;
+import me.cortex.voxy.common.world.other.Mapper;
+import org.lwjgl.system.MemoryUtil;
+
+public class SaveLoadSystem3 {
+    public static final int STORAGE_VERSION = 0;
+
+    private record SerializationCache(Long2ShortOpenHashMap lutMapCache, MemoryBuffer memoryBuffer) {
+        public SerializationCache() {
+            this(new Long2ShortOpenHashMap(1024), ThreadLocalMemoryBuffer.create(WorldSection.SECTION_VOLUME*2+WorldSection.SECTION_VOLUME*8+1024));
+            this.lutMapCache.defaultReturnValue((short) -1);
+        }
+    }
+    public static int lin2z(int i) {//y,z,x
+        int x = i&0x1F;
+        int y = (i>>10)&0x1F;
+        int z = (i>>5)&0x1F;
+        return Integer.expand(x,0b1001001001001)|Integer.expand(y,0b10010010010010)|Integer.expand(z,0b100100100100100);
+
+        //zyxzyxzyxzyxzyx
+    }
+
+    public static int z2lin(int i) {
+        int x = Integer.compress(i, 0b1001001001001);
+        int y = Integer.compress(i, 0b10010010010010);
+        int z = Integer.compress(i, 0b100100100100100);
+        return x|(y<<10)|(z<<5);
+    }
+
+    private static final ThreadLocal<SerializationCache> CACHE = ThreadLocal.withInitial(SerializationCache::new);
+
+    public static MemoryBuffer serialize(WorldSection section) {
+        var cache = CACHE.get();
+        var data = section._rawOrNull();
+
+        Long2ShortOpenHashMap LUT = cache.lutMapCache; LUT.clear();
+
+        MemoryBuffer buffer = cache.memoryBuffer().createUntrackedUnfreeableReference();
+        long ptr = buffer.address;
+
+        MemoryUtil.memPutLong(ptr, section.key); ptr += 8;
+        long metadataPtr = ptr; ptr += 8;
+
+        if (data == null) {
+            //Uniform: a single LUT entry and an all-zero index region. Byte-for-byte the same output the
+            //dense path would produce, so this is not a format change - it just skips materialising.
+            long value = section.getUniformValue();
+            long blockIdxPtr = ptr; ptr += WorldSection.SECTION_VOLUME*2;
+            MemoryUtil.memSet(blockIdxPtr, 0, WorldSection.SECTION_VOLUME*2);
+            MemoryUtil.memPutLong(ptr, value); ptr += 8;
+
+            long uniformMetadata = 0;
+            uniformMetadata |= 1L;//LUT size
+            uniformMetadata |= Byte.toUnsignedLong(section.getNonEmptyChildren())<<16;
+            MemoryUtil.memPutLong(metadataPtr, uniformMetadata);
+            return buffer.subSize(ptr-buffer.address);
+        }
+
+        long blockPtr = ptr; ptr += WorldSection.SECTION_VOLUME*2;
+        long prev = data[0]; MemoryUtil.memPutLong(ptr, prev); ptr+=8; LUT.put(prev, (short) 0);
+        short mapping = 0;
+        for (long block : data) {
+            if (prev != block) {
+                prev = block;
+                mapping = LUT.putIfAbsent(block, (short) LUT.size());
+                if (mapping == -1) {
+                    mapping = (short) (LUT.size()-1);
+                    MemoryUtil.memPutLong(ptr, block); ptr+=8;
+                }
+            }
+            MemoryUtil.memPutShort(blockPtr, mapping); blockPtr+=2;
+        }
+        if (LUT.size() >= 1<<16) {
+            throw new IllegalStateException();
+        }
+
+        long metadata = 0;
+        metadata |= Integer.toUnsignedLong(LUT.size());//Bottom 2 bytes
+        metadata |= Byte.toUnsignedLong(section.getNonEmptyChildren())<<16;//Next byte
+        //5 bytes free
+
+        MemoryUtil.memPutLong(metadataPtr, metadata);
+
+        return buffer.subSize(ptr-buffer.address);//Does not get freed
+    }
+
+    public static boolean deserialize(WorldSection section, MemoryBuffer data) {
+        long ptr = data.address;
+        long key = MemoryUtil.memGetLong(ptr); ptr += 8;
+
+        if (section.key != key) {
+            Logger.error("Decompressed section not the same as requested. got: " + key + " expected: " + section.key);
+            return false;
+        }
+
+        final long metadata = MemoryUtil.memGetLong(ptr); ptr += 8;
+        section.nonEmptyChildren = (byte) ((metadata>>>16)&0xFF);
+        final long lutBasePtr = ptr + WorldSection.SECTION_VOLUME * 2;
+
+        final int lutSize = (int) (metadata & 0xFFFF);
+        if (lutSize == 1) {
+            long value = MemoryUtil.memGetLong(lutBasePtr);
+            section.setUniform(value);
+            if (section.lvl == 0) {
+                section.nonEmptyBlockCount = Mapper.isAir(value) ? 0 : WorldSection.SECTION_VOLUME;
+            }
+            me.cortex.voxy.commonImpl.PerfStats.sectionUniformKept.increment();
+            return true;
+        }
+
+        final var blockData = section.materialize();
+        for (int i = 0; i < WorldSection.SECTION_VOLUME; i++) {
+            blockData[i] = MemoryUtil.memGetLong(lutBasePtr + Short.toUnsignedLong(MemoryUtil.memGetShort(ptr)) * 8L);ptr += 2;
+        }
+
+        if (section.lvl == 0) {
+            int nonEmptyBlockCount = 0;
+            for (long block : blockData) {
+                nonEmptyBlockCount += Mapper.isNotAirInt(block);
+            }
+            section.nonEmptyBlockCount = nonEmptyBlockCount;
+        }
+
+        ptr = lutBasePtr + (metadata & 0xFFFF) * 8L;
+        return true;
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/service/SectionSavingService.java ===
+========================================================================
+package me.cortex.voxy.common.world.service;
+
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.thread.Service;
+import me.cortex.voxy.common.thread.ServiceManager;
+import me.cortex.voxy.common.config.section.SectionStorage;
+import me.cortex.voxy.common.world.WorldEngine;
+import me.cortex.voxy.common.world.WorldSection;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedDeque;
+
+// save to the db, this can be useful for just reducing the amount of thread pools in total
+// might have some issues with threading if the same section is saved from multiple threads?
+public class SectionSavingService {
+    private static final int SOFT_MAX_QUEUE_SIZE = 5_000;
+
+    private final Service service;
+    private record SaveEntry(WorldEngine engine, WorldSection section) {}
+    private final ConcurrentLinkedDeque<SaveEntry> saveQueue = new ConcurrentLinkedDeque<>();
+
+    public SectionSavingService(ServiceManager sm) {
+        this.service = sm.createServiceNoCleanup(() -> this::processJob, 100, "Section saving service");
+    }
+
+    //Batch bounds: sections are uncompressed ~66KB each on the wire, so cap by count AND bytes or a
+    //world import piles hundreds of MB of native memory into one write.
+    private static final int MAX_BATCH_SECTIONS = 64;
+    private static final long MAX_BATCH_BYTES = 4L << 20;
+
+    private static final ThreadLocal<Boolean> DRAINING = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    private void processJob() {
+        this.processJob(true);
+    }
+
+    //consumePermits=false is only for the shutdown drain: Service.shutdown() has already zeroed the
+    //permits, so steal() would always fail and the big shutdown save would degrade to one at a time -
+    //exactly the case batching is worth the most.
+    private void processJob(boolean consumePermits) {
+        var task = this.saveQueue.poll();
+        if (task == null) {
+            return;
+        }
+        boolean outermost = !DRAINING.get();
+        var staged = new ArrayList<WorldSection>(MAX_BATCH_SECTIONS);
+        WorldEngine batchEngine = null;
+        SectionStorage.SectionSaveBatch batch = null;
+        //Raised inside the try so nothing can throw between here and the finally that lowers it - a
+        //flag stuck true would silently drop this thread's queue backpressure for the rest of its life.
+        try {
+            if (outermost) {
+                DRAINING.set(Boolean.TRUE);
+            }
+            while (true) {
+                //A batch may only ever hold one engine's sections: the queue is shared across worlds,
+                //and a mixed batch would write one dimension's sections into another's database.
+                if (batchEngine != task.engine()) {
+                    if (batch != null) {
+                        this.finishBatch(batch, staged);
+                        batch.close();
+                        batch = null;
+                    }
+                    batchEngine = task.engine();
+                    batch = batchEngine.storage.createSaveBatch();
+                }
+                this.stageSection(batch, staged, task.section());
+                if (staged.size() >= MAX_BATCH_SECTIONS || batch.dataSize() >= MAX_BATCH_BYTES) {
+                    this.finishBatch(batch, staged);
+                }
+                //Every extra entry consumed must take its permit with it, or the queue length and the
+                //service's job count drift apart (blockTillEmpty would then hang on shutdown)
+                if (consumePermits && !this.service.steal()) {
+                    break;
+                }
+                task = this.saveQueue.poll();
+                if (task == null) {
+                    break;
+                }
+            }
+        } finally {
+            try {
+                if (batch != null) {
+                    this.finishBatch(batch, staged);
+                    batch.close();
+                }
+            } finally {
+                if (outermost) {
+                    DRAINING.set(Boolean.FALSE);
+                }
+            }
+        }
+    }
+
+    private void stageSection(SectionStorage.SectionSaveBatch batch, List<WorldSection> staged, WorldSection section) {
+        section.assertNotFree();
+        try {
+            //Clear the dirty flag only after winning the queue exchange - clearing it first leaves a
+            //window where a concurrent re-dirty is silently swallowed
+            if (section.exchangeIsInSaveQueue(false)) {
+                section.setNotDirty();
+                batch.add(section);
+                staged.add(section);
+                return;
+            } else {
+                section.setNotDirty();
+            }
+        } catch (Exception e) {
+            Logger.error("Voxy saver had an exception while executing please check logs and report error", e);
+            section.markDirty();
+        }
+        //Anything that did not make it into the batch is released now, as before
+        section.release();
+    }
+
+    private void finishBatch(SectionStorage.SectionSaveBatch batch, List<WorldSection> staged) {
+        if (staged.isEmpty()) {
+            return;
+        }
+        boolean committed = true;
+        try {
+            batch.commit();
+            me.cortex.voxy.commonImpl.PerfStats.saveBatchCommits.increment();
+            me.cortex.voxy.commonImpl.PerfStats.saveBatchSections.add(staged.size());
+        } catch (Exception e) {
+            committed = false;
+            Logger.error("Voxy saver failed to commit a batch of " + staged.size() + " sections", e);
+        }
+        for (var section : staged) {
+            if (!committed) {
+                //Dirty was already cleared, so re-mark it: tryUnload's save branch will requeue it
+                section.markDirty();
+            }
+            section.release();
+        }
+        staged.clear();
+    }
+
+
+    public boolean enqueueSave(WorldEngine in, WorldSection section, boolean nonBlocking, boolean sectionAlreadyAcquired) {
+        //If its not enqueued for saving then enqueue it
+        if (section.exchangeIsInSaveQueue(true)) {
+            if (!sectionAlreadyAcquired) {
+                section.acquire(); //Acquire the section for use
+            }
+
+            //Hard limit the save count to prevent OOM. Skipped while this thread is already draining -
+            //see DRAINING.
+            if ((!nonBlocking) && !DRAINING.get() && this.getTaskCount() > SOFT_MAX_QUEUE_SIZE) {
+                //wait a bit
+                Thread.yield();
+                //If we are still full, process entries in the queue ourselves instead of waiting for the service
+                while (this.getTaskCount() > SOFT_MAX_QUEUE_SIZE && this.service.isLive()) {
+                    if (!this.service.steal()) {
+                        break;
+                    }
+                    this.processJob();
+                }
+            }
+
+            this.saveQueue.add(new SaveEntry(in, section));
+            this.service.execute();
+            return true;
+        }
+        return false;
+    }
+
+    public void shutdown() {
+        if (this.service.numJobs() != 0) {
+            Logger.error("Voxy section saving still in progress, estimated " + this.service.numJobs() + " sections remaining.");
+            this.service.blockTillEmpty();
+        }
+        this.service.shutdown();
+        //Manually save any remaining entries. Permits are already zeroed by shutdown(), so drain
+        //without stealing them - otherwise this degrades to one section per batch.
+        while (!this.saveQueue.isEmpty()) {
+            this.processJob(false);
+        }
+    }
+
+    public int getTaskCount() {
+        return this.service.numJobs();
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/service/VoxelIngestService.java ===
+========================================================================
+package me.cortex.voxy.common.world.service;
+
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.thread.Service;
+import me.cortex.voxy.common.thread.ServiceManager;
+import me.cortex.voxy.common.voxelization.ILightingSupplier;
+import me.cortex.voxy.common.voxelization.VoxelizedSection;
+import me.cortex.voxy.common.voxelization.WorldConversionFactory;
+import me.cortex.voxy.common.voxelization.WorldVoxilizedSectionMipper;
+import me.cortex.voxy.common.world.WorldEngine;
+import me.cortex.voxy.common.world.WorldUpdater;
+import me.cortex.voxy.commonImpl.VoxyCommon;
+import me.cortex.voxy.commonImpl.WorldIdentifier;
+import me.cortex.voxy.commonImpl.compat.DomumOrnamentumCompat;
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.chunk.DataLayer;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.lighting.LayerLightSectionStorage;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.concurrent.ConcurrentLinkedDeque;
+
+/** 将 Minecraft 区段快照排队转换为 Voxy 的体素区段。 */
+public class VoxelIngestService {
+    private static final ThreadLocal<VoxelizedSection> SECTION_CACHE = ThreadLocal.withInitial(VoxelizedSection::createEmpty);
+    private final Service service;
+    /** 队列元素持有一个 WorldEngine 引用，任务完成或丢弃时必须释放。 */
+    private record IngestSection(
+            int cx, int cy, int cz,
+            WorldEngine world,
+            LevelChunk chunk,
+            BlockEntity[] domumBlockEntities,
+            LevelChunkSection section,
+            DataLayer blockLight,
+            DataLayer skyLight,
+            me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.SectionSnapshot littleTiles) {
+    }
+    private final ConcurrentLinkedDeque<IngestSection> ingestQueue = new ConcurrentLinkedDeque<>();
+
+    public VoxelIngestService(ServiceManager pool) {
+        this.service = pool.createServiceNoCleanup(()->this::processJob, 5000, "Ingest service");
+    }
+
+    // ---- 后台任务 ------------------------------------------------------
+
+    private void processJob() {
+        var task = this.ingestQueue.pop();
+
+        var section = task.section;
+        long tIngest = me.cortex.voxy.commonImpl.VoxyProfile.begin();
+        try {
+            //Inside the try: the queue holds a world ref per task and the finally below releases it, so
+            //anything that can throw has to be covered or the world can never be closed again
+            DomumOrnamentumCompat.beginSection(
+                    task.world.getMapper(), task.world.storage, task.domumBlockEntities,
+                    task.section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.beginSection(task.world.getMapper(), task.world.storage, task.chunk, task.section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.beginSection(task.world.getMapper(), task.world.storage, task.chunk, task.section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.beginSection(
+                    task.world.storage, task.littleTiles, task.section, task.cx, task.cy, task.cz);
+            //Read off the section rather than the chunk's block entities: sections streamed by VSS arrive
+            //with no chunk at all, and a beacon is a block whether or not its block entity is here.
+            long tBeacon = me.cortex.voxy.commonImpl.VoxyProfile.begin();
+            me.cortex.voxy.common.world.other.BeaconScanner.scan(
+                    task.world.getBeaconIndex(), section, task.cx, task.cy, task.cz);
+            me.cortex.voxy.commonImpl.VoxyProfile.end("ingest/beaconScan", tBeacon);
+            var vs = SECTION_CACHE.get().setPosition(task.cx, task.cy, task.cz);
+
+            if (section.hasOnlyAir() && task.blockLight==null && task.skyLight==null) {//If the chunk section has lighting data, propagate it
+                WorldUpdater.insertUpdate(task.world, vs.uniformAir(me.cortex.voxy.common.world.other.Mapper.airWithLight(0x0F)));
+            } else {
+                VoxelizedSection csec = WorldConversionFactory.convert(
+                        vs,
+                        task.world.getMapper(),
+                        section.getStates(),
+                        section.getBiomes(),
+                        getLightingSupplier(task)
+                );
+                WorldVoxilizedSectionMipper.mipSection(csec, task.world.getMapper());
+                WorldUpdater.insertUpdate(task.world, csec);
+            }
+        } finally {
+            DomumOrnamentumCompat.endSection();
+            me.cortex.voxy.commonImpl.compat.CreateCopycatCompat.endSection();
+            me.cortex.voxy.commonImpl.compat.FramedBlocksCompat.endSection();
+            me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.endSection();
+            //The queue holds a ref per task rather than a one-shot markActive stamp, so a large backlog
+            //on a laggy system cannot let the idle cleaner close the world out from under its own
+            //pending ingests
+            task.world.releaseRef();
+            me.cortex.voxy.commonImpl.VoxyProfile.end("ingest/section", tIngest);
+        }
+    }
+
+    // ---- 光照快照 ------------------------------------------------------
+
+    @NotNull
+    private static ILightingSupplier getLightingSupplier(IngestSection task) {
+        ILightingSupplier supplier = (x,y,z) -> (byte) 0;
+        var sla = task.skyLight;
+        var bla = task.blockLight;
+        boolean sl = sla != null && !sla.isEmpty();
+        boolean bl = bla != null && !bla.isEmpty();
+        if (sl || bl) {
+            if (sl && bl) {
+                supplier = (x,y,z)-> {
+                    int block = Math.min(15,bla.get(x, y, z));
+                    int sky = Math.min(15,sla.get(x, y, z));
+                    return (byte) (sky|(block<<4));
+                };
+            } else if (bl) {
+                supplier = (x,y,z)-> {
+                    int block = Math.min(15,bla.get(x, y, z));
+                    int sky = 0;
+                    return (byte) (sky|(block<<4));
+                };
+            } else {
+                supplier = (x,y,z)-> {
+                    int block = 0;
+                    int sky = Math.min(15,sla.get(x, y, z));
+                    return (byte) (sky|(block<<4));
+                };
+            }
+        }
+        return supplier;
+    }
+
+    private static boolean shouldIngestSection(LevelChunkSection section, int cx, int cy, int cz) {
+        return true;
+    }
+
+    // ---- 区段入队 ------------------------------------------------------
+
+    public boolean enqueueIngest(WorldEngine engine, LevelChunk chunk) {
+        if (!this.service.isLive()) {
+            return false;
+        }
+        if (!engine.isLive()) {
+            throw new IllegalStateException("Tried inserting chunk into WorldEngine that was not alive");
+        }
+
+        engine.markActive();
+
+        // Snapshot and group once on the caller thread. Each section job receives only its Domum
+        // entities, avoiding repeated traversal of the live block-entity map on ingest workers.
+        var domumBlockEntities = DomumOrnamentumCompat.captureBlockEntitiesBySection(chunk);
+        var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
+
+        var lightingProvider = chunk.getLevel().getLightEngine();
+        boolean gotLighting = false;
+
+        int i = chunk.getMinSection() - 1;
+        boolean allEmpty = true;
+        for (var section : chunk.getSections()) {
+            i++;
+            if (section == null || !shouldIngestSection(section, chunk.getPos().x, i, chunk.getPos().z)) continue;
+            allEmpty&=section.hasOnlyAir();
+            var pos = SectionPos.of(chunk.getPos(), i);
+            if (lightingProvider.getDebugSectionType(LightLayer.SKY, pos) != LayerLightSectionStorage.SectionType.LIGHT_AND_DATA && lightingProvider.getDebugSectionType(LightLayer.BLOCK, pos) != LayerLightSectionStorage.SectionType.LIGHT_AND_DATA)
+                continue;
+            gotLighting = true;
+        }
+
+        if (allEmpty&&!gotLighting) {
+            //Special case all empty chunk columns, we need to clear it out
+            i = chunk.getMinSection() - 1;
+            for (var section : chunk.getSections()) {
+                i++;
+                if (section == null || !shouldIngestSection(section, chunk.getPos().x, i, chunk.getPos().z)) continue;
+                engine.acquireRef();
+                this.ingestQueue.add(new IngestSection(
+                        chunk.getPos().x, i, chunk.getPos().z, engine, chunk,
+                        domumBlockEntities.forSection(i), snapshotCustomSection(section), null, null,
+                        littleTiles == null ? null : littleTiles.section(i)));
+                try {
+                    this.service.execute();
+                } catch (Exception e) {
+                    Logger.error("Executing had an error: assume shutting down, aborting",e);
+                    break;
+                }
+            }
+        }
+
+        if (!gotLighting) {
+            return false;
+        }
+
+        var blp = lightingProvider.getLayerListener(LightLayer.BLOCK);
+        var slp = lightingProvider.getLayerListener(LightLayer.SKY);
+
+
+        i = chunk.getMinSection() - 1;
+        for (var section : chunk.getSections()) {
+            i++;
+            if (section == null || !shouldIngestSection(section, chunk.getPos().x, i, chunk.getPos().z)) continue;
+            var pos = SectionPos.of(chunk.getPos(), i);
+
+            var bl = blp.getDataLayerData(pos);
+            if (bl != null) {
+                bl = bl.copy();
+            }
+
+            var sl = slp.getDataLayerData(pos);
+            if (sl != null) {
+                sl = sl.copy();
+            } else {
+                //Sections above the sky-light storage range have no DataLayer but are implicitly fully lit.
+                //Null-data sections are uniform, so probe one block for the value; dark sections and
+                //skylight-less dimensions probe 0 and stay unchanged.
+                int uniform = slp.getLightValue(pos.origin());
+                if (uniform > 0) {
+                    sl = new DataLayer(uniform);
+                }
+            }
+
+            //If its null for either, assume failure to obtain lighting and ignore section
+            engine.acquireRef();
+            this.ingestQueue.add(new IngestSection(
+                    chunk.getPos().x, i, chunk.getPos().z, engine, chunk,
+                    domumBlockEntities.forSection(i), snapshotCustomSection(section), bl, sl,
+                    littleTiles == null ? null : littleTiles.section(i)));
+            try {
+                this.service.execute();
+            } catch (Exception e) {
+                Logger.error("Executing had an error: assume shutting down, aborting",e);
+                break;
+            }
+        }
+        return true;
+    }
+
+    public int getTaskCount() {
+        return this.service.numJobs();
+    }
+
+    /** 停止服务并释放队列中尚未执行任务持有的世界引用。 */
+    public void shutdown() {
+        this.service.shutdown();
+        //Every queued task still holds a world ref - drain and release so worlds can close
+        while (!this.ingestQueue.isEmpty()) {
+            var task = this.ingestQueue.pop();
+            if (task != null) {
+                task.world().releaseRef();
+            }
+        }
+    }
+
+    // ---- 公共入口 ------------------------------------------------------
+
+    /** 将已加载区块送入对应世界的摄取队列。 */
+    public static boolean tryIngestChunk(WorldIdentifier worldId, LevelChunk chunk) {
+        if (worldId == null) return false;
+        var instance = VoxyCommon.getInstance();
+        if (instance == null) return false;
+        if (!instance.isIngestEnabled(worldId)) return false;
+        var engine = instance.getOrCreate(worldId);
+        if (engine == null) return false;
+        return instance.getIngestService().enqueueIngest(engine, chunk);
+    }
+
+    /** 根据区块所在维度自动选择目标世界。 */
+    public static boolean tryAutoIngestChunk(LevelChunk chunk) {
+        return tryIngestChunk(WorldIdentifier.of(chunk.getLevel()), chunk);
+    }
+
+    /** 供网络/兼容层提交单个区段，调用方不直接接触队列引用计数。 */
+    private boolean rawIngest0(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
+        engine.acquireRef();
+        BlockEntity[] domumBlockEntities =
+                DomumOrnamentumCompat.captureBlockEntities(chunk, section);
+        var littleTiles = me.cortex.voxy.commonImpl.compat.littletiles.LittleTilesCompat.capture(chunk);
+        this.ingestQueue.add(new IngestSection(
+                x, y, z, engine, chunk, domumBlockEntities, snapshotCustomSection(section), bl, sl,
+                littleTiles == null ? null : littleTiles.section(y)));
+        try {
+            this.service.execute();
+            return true;
+        } catch (Exception e) {
+            //Task stays queued; shutdown's queue drain releases its ref exactly once
+            Logger.error("Executing had an error: assume shutting down, aborting",e);
+            return false;
+        }
+    }
+
+    public static boolean rawIngest(WorldIdentifier id, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
+        return rawIngest(id, recoverChunk(id, x, z), section, x, y, z, bl, sl);
+    }
+
+    private static LevelChunk recoverChunk(WorldIdentifier id, int chunkX, int chunkZ) {
+        if (id == null) {
+            return null;
+        }
+        if (!net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) {
+            return null;
+        }
+        try {
+            //Named only here, so this class never resolves a client type on a dedicated server
+            return me.cortex.voxy.client.ClientChunkRecovery.find(id, chunkX, chunkZ);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static boolean rawIngest(WorldIdentifier id, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
+        if (id == null) return false;
+        var engine = id.getOrCreateEngine();
+        if (engine == null) return false;
+        return rawIngest(engine, chunk, section, x, y, z, bl, sl);
+    }
+
+    public static boolean rawIngest(WorldEngine engine, LevelChunk chunk, LevelChunkSection section, int x, int y, int z, DataLayer bl, DataLayer sl) {
+        if (!shouldIngestSection(section, x, y, z)) return false;
+        if (chunk == null) {
+            me.cortex.voxy.commonImpl.PerfStats.sectionIngestedChunkless.increment();
+        } else {
+            me.cortex.voxy.commonImpl.PerfStats.sectionIngestedWithChunk.increment();
+        }
+        if (engine.instanceIn == null) return false;
+        if (!engine.instanceIn.isIngestEnabled(null)) return false;
+        return engine.instanceIn.getIngestService().rawIngest0(engine, chunk, section, x, y, z, bl, sl);
+    }
+
+    /** 非标准调色板需要拷贝，避免异步线程读取主线程正在修改的容器。 */
+    private static LevelChunkSection snapshotCustomSection(LevelChunkSection section) {
+        if (section == null || section.getStates().getClass() == PalettedContainer.class) {
+            return section;
+        }
+        return new LevelChunkSection(section.getStates().copy(), section.getBiomes());
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/WorldEngine.java ===
+========================================================================
+package me.cortex.voxy.common.world;
+
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.config.section.SectionStorage;
+import me.cortex.voxy.common.util.TrackedObject;
+import me.cortex.voxy.common.world.other.BeaconIndex;
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.commonImpl.VoxyInstance;
+import org.jetbrains.annotations.Nullable;
+
+import java.lang.invoke.VarHandle;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 一个世界对应的 LOD 数据引擎。
+ *
+ * 负责把存储、活动区块缓存、模型映射和保存回调组织在一起；渲染线程只通过本类取得
+ * 已经受引用计数保护的 WorldSection。
+ */
+public class WorldEngine {
+    // LOD 层数和更新标志同时被世界更新器、渲染器及 shader 使用，不能随意重排或复用。
+    public static final int MAX_LOD_LAYER = 4;
+
+    public static final int UPDATE_TYPE_BLOCK_BIT = 1;
+    public static final int UPDATE_TYPE_CHILD_EXISTENCE_BIT = 2;
+    public static final int UPDATE_TYPE_DONT_SAVE = 4;
+    public static final int DEFAULT_UPDATE_FLAGS = UPDATE_TYPE_BLOCK_BIT | UPDATE_TYPE_CHILD_EXISTENCE_BIT;
+
+    public interface ISectionChangeCallback {
+        void accept(WorldSection section, int updateFlags, int neighborMsk);
+    }
+
+    public interface ISectionSaveCallback {
+        boolean save(WorldEngine engine, WorldSection section, boolean nonBlocking, boolean sectionAlreadyAcquired);
+    }
+
+    private final TrackedObject thisTracker = TrackedObject.createTrackedObject(this);
+
+    public final SectionStorage storage;
+    private final Mapper mapper;
+    private final ActiveSectionTracker sectionTracker;
+    private ISectionChangeCallback dirtyCallback;
+    private ISectionSaveCallback saveCallback;
+    volatile boolean isLive = true;
+
+    public void setDirtyCallback(ISectionChangeCallback callback) {
+        this.dirtyCallback = callback;
+    }
+
+    public void setSaveCallback(ISectionSaveCallback callback) {
+        this.saveCallback = callback;
+    }
+
+    public Mapper getMapper() {return this.mapper;}
+
+    private final BeaconIndex beaconIndex;
+
+    public BeaconIndex getBeaconIndex() {
+        return this.beaconIndex;
+    }
+
+    public boolean isLive() {
+        return this.isLive;
+    }
+
+    public final @Nullable VoxyInstance instanceIn;
+    private final AtomicInteger refCount = new AtomicInteger();
+    // 世界没有引用和活动区块时，超过此时间才允许后台线程回收它。
+    volatile long lastActiveTime = System.currentTimeMillis();
+
+    public WorldEngine(SectionStorage storage) {
+        this(storage, null);
+    }
+
+    public WorldEngine(SectionStorage storage, @Nullable VoxyInstance instance) {
+        this.instanceIn = instance;
+
+        int cacheSize = 1024;
+        if (Runtime.getRuntime().maxMemory() >= (1L << 32) - (200L << 20)) {
+            cacheSize = 2048;
+        }
+
+        this.storage = storage;
+        this.mapper = new Mapper(this.storage);
+        this.beaconIndex = new BeaconIndex(this.storage);
+        // 6 位分片索引使活动区块缓存拥有 64 个独立映射，减少并发访问冲突。
+        this.sectionTracker = new ActiveSectionTracker(6, storage::loadSection, cacheSize, this);
+    }
+
+    public WorldSection acquireIfCached(int lvl, int x, int y, int z) {
+        return this.sectionTracker.acquireIfCached(getWorldSectionId(lvl, x, y, z));
+    }
+
+    public WorldSection acquireIfExists(int lvl, int x, int y, int z) {
+        if (!this.isLive) throw new IllegalStateException("World is not live");
+        return this.sectionTracker.acquire(lvl, x, y, z, true);
+    }
+
+    public WorldSection acquire(int lvl, int x, int y, int z) {
+        if (!this.isLive) throw new IllegalStateException("World is not live");
+        return this.sectionTracker.acquire(lvl, x, y, z, false);
+    }
+
+    public WorldSection acquire(long pos) {
+        if (!this.isLive) throw new IllegalStateException("World is not live");
+        return this.sectionTracker.acquire(pos, false);
+    }
+
+    public WorldSection acquireIfExists(long pos) {
+        if (!this.isLive) throw new IllegalStateException("World is not live");
+        return this.sectionTracker.acquire(pos, true);
+    }
+
+    public static final int POS_FORMAT_VERSION = 1;
+
+    /**
+     * 将 LOD 层级和三维坐标编码为缓存键。
+     *
+     * 低层级使用兼容旧缓存的紧凑布局；超出旧布局的高度使用带最低位标记的扩展布局。
+     */
+    public static long getWorldSectionId(int lvl, int x, int y, int z) {
+        if (y >= Byte.MIN_VALUE && y <= Byte.MAX_VALUE) {
+            return ((long) lvl << 60)
+                    | ((long) (y & 0xFF) << 52)
+                    | ((long) (z & 0xFFFFFF) << 28)
+                    | ((long) (x & 0xFFFFFF) << 4);
+        }
+        if (x < -(1 << 22) || x >= (1 << 22)
+                || y < -(1 << 11) || y >= (1 << 11)
+                || z < -(1 << 23) || z >= (1 << 23)) {
+            throw new IllegalArgumentException("World section position out of range: " + lvl + "@[" + x + ", " + y + ", " + z + "]");
+        }
+        return ((long) lvl << 60)
+                | ((long) (y & 0xFFF) << 48)
+                | ((long) (z & 0xFFFFFF) << 24)
+                | ((long) (x & 0x7FFFFF) << 1)
+                | 1L;
+    }
+
+    public static int getLevel(long id) {
+        return (int) ((id >> 60) & 0xf);
+    }
+
+    public static int getX(long id) {
+        if ((id & 1L) != 0) {
+            return (int) ((id << 40) >> 41);
+        }
+        return (int) ((id << 36) >> 40);
+    }
+
+    public static int getY(long id) {
+        if ((id & 1L) != 0) {
+            return (int) ((id << 4) >> 52);
+        }
+        return (int) ((id << 4) >> 56);
+    }
+
+    public static int getZ(long id) {
+        if ((id & 1L) != 0) {
+            return (int) ((id << 16) >> 40);
+        }
+        return (int) ((id << 12) >> 40);
+    }
+
+    public static String pprintPos(long pos) {
+        return getLevel(pos) + "@[" + getX(pos) + ", " + getY(pos) + ", " + getZ(pos) + "]";
+    }
+
+    /** 标记区块需要保存，并通知渲染侧重建对应几何。 */
+    public void markDirty(WorldSection section) {
+        this.markDirty(section, DEFAULT_UPDATE_FLAGS, 0);
+    }
+
+    public void markDirty(WorldSection section, int changeState, int neighborMsk) {
+        if (!this.isLive) {
+            throw new IllegalStateException("World is not live");
+        }
+        if (section.tracker != this.sectionTracker) {
+            throw new IllegalStateException("Section is not from here");
+        }
+        if (this.dirtyCallback != null) {
+            this.dirtyCallback.accept(section, changeState, neighborMsk);
+        }
+        if ((changeState & UPDATE_TYPE_DONT_SAVE) == 0) {
+            section.markDirty();
+        }
+    }
+
+    public void addDebugData(List<String> debug) {
+        debug.add("ACC/SCC: " + this.sectionTracker.getLoadedCacheCount()
+                + "/" + this.sectionTracker.getSecondaryCacheSize());
+    }
+
+    public int getActiveSectionCount() {
+        return this.sectionTracker.getLoadedCacheCount();
+    }
+
+    public void free() {
+        if (!this.isLive) {
+            throw new IllegalStateException();
+        }
+        this.isLive = false;
+        VarHandle.fullFence();
+        // 先确认活动区块已释放，避免关闭存储后仍有线程访问它。
+        if (this.sectionTracker.getLoadedCacheCount() != 0) {
+            throw new IllegalStateException();
+        }
+
+        this.thisTracker.free();
+        try {
+            this.mapper.close();
+        } catch (Exception error) {
+            Logger.error(error);
+        }
+        try {
+            this.storage.flush();
+        } catch (Exception error) {
+            Logger.error(error);
+        }
+        // 关闭顺序保证最后一批映射先写入，再释放底层存储。
+        try {
+            this.storage.close();
+        } catch (Exception error) {
+            Logger.error(error);
+        }
+    }
+
+    private static final long TIMEOUT_MILLIS = 10_000;
+
+    public boolean isWorldUsed() {
+        if (!this.isLive) {
+            throw new IllegalStateException();
+        }
+        return this.refCount.get() != 0 || this.sectionTracker.getLoadedCacheCount() != 0;
+    }
+
+    public boolean isWorldIdle() {
+        if (this.isWorldUsed()) {
+            this.lastActiveTime = System.currentTimeMillis();
+            VarHandle.fullFence();
+            return false;
+        }
+        return TIMEOUT_MILLIS < (System.currentTimeMillis() - this.lastActiveTime);
+    }
+
+    public void markActive() {
+        if (!this.isLive) {
+            throw new IllegalStateException();
+        }
+        this.lastActiveTime = System.currentTimeMillis();
+    }
+
+    public void acquireRef() {
+        if (!this.isLive) {
+            throw new IllegalStateException();
+        }
+        this.refCount.incrementAndGet();
+        this.lastActiveTime = System.currentTimeMillis();
+    }
+
+    public void releaseRef() {
+        if (!this.isLive) {
+            throw new IllegalStateException();
+        }
+        if (this.refCount.decrementAndGet() < 0) {
+            throw new IllegalStateException("ref count less than 0");
+        }
+        this.lastActiveTime = System.currentTimeMillis();
+    }
+
+    public boolean saveSection(WorldSection section) {
+        return this.saveSection(section, false, false);
+    }
+
+    public boolean saveSection(WorldSection section, boolean nonBlocking, boolean sectionAlreadyAcquired) {
+        if (this.saveCallback != null) {
+            return this.saveCallback.save(this, section, nonBlocking, sectionAlreadyAcquired);
+        }
+        return false;
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/WorldSection.java ===
+========================================================================
+package me.cortex.voxy.common.world;
+
+
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.commonImpl.VoxyCommon;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.Arrays;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+
+//Represents a loaded world section at a specific detail level
+// holds a 32x32x32 region of detail
+public final class WorldSection {
+    public static final int SECTION_VOLUME = 32*32*32;
+    public static final boolean VERIFY_WORLD_SECTION_EXECUTION = VoxyCommon.isVerificationFlagOn("verifyWorldSectionExecution");
+
+
+    static final VarHandle ATOMIC_STATE_HANDLE;
+    private static final VarHandle NON_EMPTY_CHILD_HANDLE;
+    private static final VarHandle NON_EMPTY_BLOCK_HANDLE;
+    private static final VarHandle IN_SAVE_QUEUE_HANDLE;
+    private static final VarHandle IS_DIRTY_HANDLE;
+    private static final VarHandle DATA_HANDLE;
+
+    static {
+        try {
+            DATA_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "data", long[].class);
+            ATOMIC_STATE_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "atomicState", int.class);
+            NON_EMPTY_CHILD_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "nonEmptyChildren", byte.class);
+            NON_EMPTY_BLOCK_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "nonEmptyBlockCount", int.class);
+            IN_SAVE_QUEUE_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "inSaveQueue", boolean.class);
+            IS_DIRTY_HANDLE = MethodHandles.lookup().findVarHandle(WorldSection.class, "isDirty", boolean.class);
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+
+    public static final int DEFAULT_ARRAY_POOL_ARRAYS = 400;
+    private static volatile int ARRAY_REUSE_CACHE_SIZE = DEFAULT_ARRAY_POOL_ARRAYS;//500;//32*32*32*8*ARRAY_REUSE_CACHE_SIZE == number of bytes
+
+    public static void setArrayPoolCapMiB(int miB) {
+        int arrays = Math.max(miB, 0) * 4;//4 arrays per MiB
+        if (arrays != ARRAY_REUSE_CACHE_SIZE) {
+            ARRAY_REUSE_CACHE_SIZE = arrays;
+            //A shrink has to release the excess itself: returns above the cap are discarded, but
+            //nothing takes from the pool while the camera is still, so it would stay full
+            trimArrayPool(arrays);
+        }
+    }
+
+    //Drops pooled arrays until at most `keep` remain. Poll-then-decrement, the same order as
+    //materialize(), so the count invariant holds against concurrent releasers.
+    public static void trimArrayPool(int keep) {
+        while (ARRAY_REUSE_CACHE_COUNT.get() > keep) {
+            if (ARRAY_REUSE_CACHE.poll() == null) {
+                break;
+            }
+            ARRAY_REUSE_CACHE_COUNT.decrementAndGet();
+        }
+    }
+    //TODO: maybe just swap this to a ConcurrentLinkedDeque
+    private static final AtomicInteger ARRAY_REUSE_CACHE_COUNT = new AtomicInteger(0);
+
+    public static int getReuseCacheCount() {
+        return ARRAY_REUSE_CACHE_COUNT.get();
+    }
+    private static final ConcurrentLinkedDeque<long[]> ARRAY_REUSE_CACHE = new ConcurrentLinkedDeque<>();
+
+
+    public final int lvl;
+    public final int x;
+    public final int y;
+    public final int z;
+    public final long key;
+
+
+    //Serialized states
+    long metadata;
+    volatile long[] data = null;
+    volatile long uniformValue;
+    //data == null is a legal state now (uniform), so it can no longer double as the released marker
+    private boolean arrayReleased;
+    volatile int nonEmptyBlockCount = 0;//Note: only needed for level 0 sections
+    volatile byte nonEmptyChildren;
+
+    final ActiveSectionTracker tracker;
+    volatile boolean inSaveQueue;
+    volatile boolean isDirty;
+
+    //When the first bit is set it means its loaded
+    @SuppressWarnings("all")
+    private volatile int atomicState = 1;
+
+    WorldSection(int lvl, int x, int y, int z, ActiveSectionTracker tracker) {
+        this.lvl = lvl;
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        this.key = WorldEngine.getWorldSectionId(lvl, x, y, z);
+        this.tracker = tracker;
+
+        //Start uniform - the loaders either fill in a real uniform value or materialise. Nothing is
+        //allocated until something actually needs a per-voxel array.
+        this.data = null;
+        this.uniformValue = Mapper.AIR;
+    }
+
+    void primeForReuse() {
+        ATOMIC_STATE_HANDLE.set(this, 1);
+    }
+
+    public boolean isUniform() {
+        return this.data == null;
+    }
+
+    public long getUniformValue() {
+        return this.uniformValue;
+    }
+
+    //Only legal while the section is still unpublished (construction / load), where there is no
+    //concurrent reader. Publishing null last makes the uniform value visible before the mode flips.
+    public void setUniform(long value) {
+        this.uniformValue = value;
+        DATA_HANDLE.setRelease(this, null);
+    }
+
+    //Single voxel read that never materialises
+    public long get(int idx) {
+        long[] d = this.data;
+        return d == null ? this.uniformValue : d[idx];
+    }
+
+    //Snapshot of the backing array, may be null when uniform. Callers must handle null.
+    public long[] _rawOrNull() {
+        return this.data;
+    }
+
+    public long[] materialize() {
+        long[] d = this.data;
+        if (d != null) {
+            return d;
+        }
+        synchronized (this) {
+            d = this.data;
+            if (d != null) {
+                //Another thread materialised while we waited - no work wasted, just note the contention
+                me.cortex.voxy.commonImpl.PerfStats.sectionMaterializeContended.increment();
+                return d;
+            }
+            long value = this.uniformValue;
+            long[] fresh = ARRAY_REUSE_CACHE.poll();
+            if (fresh == null) {
+                fresh = new long[SECTION_VOLUME];
+                me.cortex.voxy.commonImpl.PerfStats.sectionArrayPoolMiss.increment();
+            } else {
+                ARRAY_REUSE_CACHE_COUNT.decrementAndGet();
+            }
+            Arrays.fill(fresh, value);
+            DATA_HANDLE.setRelease(this, fresh);
+            me.cortex.voxy.commonImpl.PerfStats.sectionMaterialized.increment();
+            return fresh;
+        }
+    }
+
+    @Override
+    public int hashCode() {
+        return ((x*1235641+y)*8127451+z)*918267913+lvl;
+    }
+
+    public boolean tryAcquire() {
+        int prev, next;
+        do {
+            prev = (int) ATOMIC_STATE_HANDLE.get(this);
+            if ((prev&1) == 0) {
+                //The object has been release so early exit
+                return false;
+            }
+            next = prev + 2;
+        } while (!ATOMIC_STATE_HANDLE.compareAndSet(this, prev, next));
+        return (next&1) != 0;
+
+
+    }
+
+    public int acquire() {
+        return this.acquire(1);
+    }
+
+    public int acquire(int count) {
+        int state = ((int)  ATOMIC_STATE_HANDLE.getAndAdd(this, count<<1)) + (count<<1);
+        if ((state & 1) == 0) {
+            throw new IllegalStateException("Tried to acquire unloaded section: " + WorldEngine.pprintPos(this.key) + " obj: " + System.identityHashCode(this));
+        }
+        return state>>1;
+    }
+
+    public int getRefCount() {
+        return ((int)ATOMIC_STATE_HANDLE.get(this))>>1;
+    }
+
+    public int release() {
+        return release(true, 0);
+    }
+
+
+    public static int RELEASE_HINT_POSSIBLE_REUSE = 1;
+    /** One-shot bulk walkers should not displace the mesh workers' LRU working set. */
+    public static int RELEASE_HINT_DONT_CACHE = 2;
+    //Unload but specify possible reuse hints
+    public int release(int hints) {
+        return release(true, hints);
+    }
+
+    int release(boolean unload, int hints) {
+        int state = ((int) ATOMIC_STATE_HANDLE.getAndAdd(this, -2)) - 2;
+        if (state < 1) {
+            throw new IllegalStateException("Section got into an invalid state");
+        }
+        if ((state & 1) == 0) {
+            throw new IllegalStateException("Tried releasing a freed section");
+        }
+        if ((state>>1)==0 && unload) {
+            if (this.tracker != null) {
+                this.tracker.tryUnload(this, hints);
+            } else {
+                //This should _ONLY_ ever happen when its an untracked section
+                // If it is, try release it
+                if (this.trySetFreed()) {
+                    this._releaseArray();
+                }
+            }
+        }
+        return state>>1;
+    }
+
+    //Returns true on success, false on failure
+    boolean trySetFreed() {
+        int witness = (int) ATOMIC_STATE_HANDLE.compareAndExchange(this, 1, 0);
+        if ((witness & 1) == 0 && witness != 0) {
+            throw new IllegalStateException("Section marked as free but has refs");
+        }
+        if (witness == 1 && (this.isDirty || this.inSaveQueue)) {
+            throw new IllegalStateException("Section freed while marked as dirty or in the save queue: " + (this.isDirty?"dirty, ":"") + (this.inSaveQueue?"saveQueue":""));
+        }
+        return witness == 1;
+    }
+
+    void _releaseArray() {
+        if (VERIFY_WORLD_SECTION_EXECUTION && this.arrayReleased) {
+            throw new IllegalStateException("Section array released twice");
+        }
+        this.arrayReleased = true;
+        long[] d = this.data;
+        if (d == null) {
+            //Never materialised - nothing to return to the pool
+            return;
+        }
+        if (ARRAY_REUSE_CACHE_COUNT.incrementAndGet() <= ARRAY_REUSE_CACHE_SIZE) {
+            ARRAY_REUSE_CACHE.add(d);
+        } else {
+            ARRAY_REUSE_CACHE_COUNT.decrementAndGet();
+            me.cortex.voxy.commonImpl.PerfStats.sectionArrayPoolOverflow.increment();
+        }
+        this.data = null;
+        this.uniformValue = Mapper.AIR;
+    }
+
+
+    public void assertNotFree() {
+        if (VERIFY_WORLD_SECTION_EXECUTION) {
+            if ((((int) ATOMIC_STATE_HANDLE.get(this)) & 1) == 0) {
+                throw new IllegalStateException();
+            }
+        }
+    }
+
+    public static int getIndex(int x, int y, int z) {
+        final int M = (1<<5)-1;
+        if (VERIFY_WORLD_SECTION_EXECUTION) {
+            if (x < 0 || x > M || y < 0 || y > M || z < 0 || z > M) {
+                throw new IllegalArgumentException("Out of bounds: " + x + ", " + y + ", " + z);
+            }
+        }
+        return ((y&M)<<10)|((z&M)<<5)|(x&M);
+    }
+
+    public static int getChildIndex(int x, int y, int z) {
+        return (x&1)|((y&1)<<2)|((z&1)<<1);
+    }
+
+    public byte getNonEmptyChildren() {
+        return (byte) NON_EMPTY_CHILD_HANDLE.get(this);
+    }
+
+    public int updateEmptyChildState(WorldSection child) {
+        int childIdx = getChildIndex(child.x, child.y, child.z);
+        byte msk = (byte) (1<<childIdx);
+        byte prev, next;
+        do {
+            prev = this.getNonEmptyChildren();
+            next = (byte) ((prev&(~msk))|(child.getNonEmptyChildren()!=0?msk:0));
+        } while (!NON_EMPTY_CHILD_HANDLE.compareAndSet(this, prev, next));
+
+        return ((prev!=0)^(next!=0))?2:(prev!=next?1:0);
+    }
+
+    public int getNonEmptyBlockCount() {
+        return (int) NON_EMPTY_BLOCK_HANDLE.get(this);
+    }
+
+    public int addNonEmptyBlockCount(int delta) {
+        int count = ((int)NON_EMPTY_BLOCK_HANDLE.getAndAdd(this, delta)) + delta;
+        if (VERIFY_WORLD_SECTION_EXECUTION) {
+            if (count < 0) {
+                throw new IllegalStateException("Count is negative!");
+            }
+        }
+        return count;
+    }
+
+    public boolean updateLvl0State() {
+        if (VERIFY_WORLD_SECTION_EXECUTION) {
+            if (this.lvl != 0) {
+                throw new IllegalStateException("Tried updating a level 0 lod when its not level 0: " + WorldEngine.pprintPos(this.key));
+            }
+        }
+        byte prev, next;
+        do {
+            prev = this.getNonEmptyChildren();
+            next = (byte) (((int)NON_EMPTY_BLOCK_HANDLE.get(this))==0?0:0xFF);
+        } while (!NON_EMPTY_CHILD_HANDLE.compareAndSet(this, prev, next));
+        return prev != next;
+    }
+
+    public void _unsafeSetNonEmptyChildren(byte nonEmptyChildren) {
+        NON_EMPTY_CHILD_HANDLE.set(this, nonEmptyChildren);
+    }
+
+    public static WorldSection _createRawUntrackedUnsafeSection(int lvl, int x, int y, int z) {
+        return new WorldSection(lvl, x, y, z, null);
+    }
+
+    public void markDirty() {
+        IS_DIRTY_HANDLE.getAndSet(this, true);
+    }
+
+
+    public boolean exchangeIsInSaveQueue(boolean state) {
+        return ((boolean) IN_SAVE_QUEUE_HANDLE.compareAndExchange(this, !state, state)) == !state;
+    }
+
+    //Should only be called by the saving service
+    public boolean setNotDirty() {
+        return (boolean) IS_DIRTY_HANDLE.getAndSet(this, false);
+    }
+
+    public boolean shouldSave() {
+        return this.isDirty&&!this.inSaveQueue;
+    }
+
+    public boolean isFreed() {
+        return (((int)ATOMIC_STATE_HANDLE.get(this))&1)==0;
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/common/world/WorldUpdater.java ===
+========================================================================
+package me.cortex.voxy.common.world;
+
+import me.cortex.voxy.common.voxelization.VoxelizedSection;
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.commonImpl.VoxyCommon;
+
+import static me.cortex.voxy.common.world.WorldEngine.*;
+
+public class WorldUpdater {
+
+    /** 将一个底层体素区写入存储，并把必要的变化向上冒泡到所有 LOD 层。 */
+    public static void insertUpdate(WorldEngine into, VoxelizedSection section) {
+        // Mine in Abyss 的世界坐标需要先映射到有限的存储范围。
+        if (VoxyCommon.IS_MINE_IN_ABYSS) {
+            int sector = (section.x+512)>>10;
+            section.setPosition(section.x-(sector<<10), section.y+16+(256-32-sector*30), section.z);//Note sector size mult is 30 because the top chunk is replicated (and so is bottom chunk)
+        }
+
+        if (!into.isLive) throw new IllegalStateException("World is not live");
+        boolean shouldCheckEmptiness = false;
+        WorldSection previousSection = null;
+        for (int lvl = 0; lvl <= MAX_LOD_LAYER; lvl++) {
+            var worldSection = into.acquire(lvl, section.x >> (lvl + 1), section.y >> (lvl + 1), section.z >> (lvl + 1));
+
+            int emptinessStateChange = 0;
+            // 把子层的存在状态传递给父层；previousSection 在此处仍由上一轮持有。
+            if (lvl != 0 && shouldCheckEmptiness) {
+                emptinessStateChange = worldSection.updateEmptyChildState(previousSection);
+                previousSection.release();
+                previousSection = null;
+            }
+
+            long status = insertSectionLvlIntoWorld(into, section, worldSection);
+            boolean didStateChange = (status&1)==1;
+            int nonAirCount = (int) ((status>>1)&0x1FFF);
+
+
+            if (lvl == 0) {
+                int nonAirCountDelta = section.lvl0NonAirCount-nonAirCount;
+                if (nonAirCountDelta != 0) {
+                    worldSection.addNonEmptyBlockCount(nonAirCountDelta);
+                    emptinessStateChange = worldSection.updateLvl0State() ? 2 : 0;
+                }
+            }
+
+            if (didStateChange || emptinessStateChange != 0) {
+                int neighbors = didStateChange ? neighborMask(section, lvl) : 0;
+                into.markDirty(worldSection, (didStateChange?UPDATE_TYPE_BLOCK_BIT:0)|(emptinessStateChange!=0?UPDATE_TYPE_CHILD_EXISTENCE_BIT:0), neighbors);
+            }
+
+            if (didStateChange || emptinessStateChange == 2) {
+                if (emptinessStateChange == 2) {
+                    // 只有从空到非空（或反向）的变化才需要继续检查父层。
+                    shouldCheckEmptiness = true;
+                    previousSection = worldSection;
+                } else {
+                    shouldCheckEmptiness = false;
+                    previousSection = null;
+                    worldSection.release();
+                }
+            } else {
+                // 父层仍需比较新聚合值，不能因为当前层无变化就提前退出。
+                shouldCheckEmptiness = false;
+                previousSection = null;
+                worldSection.release();
+            }
+        }
+
+        if (previousSection != null) {
+            previousSection.release();
+        }
+    }
+
+    private static int neighborMask(VoxelizedSection section, int level) {
+        int shift = level + 1;
+        int neighbors = 0;
+        neighbors |= ((section.y ^ (section.y - 1)) >> shift) == 0 ? 0 : 1 << 0;
+        neighbors |= ((section.y ^ (section.y + 1)) >> shift) == 0 ? 0 : 1 << 1;
+        neighbors |= ((section.x ^ (section.x - 1)) >> shift) == 0 ? 0 : 1 << 2;
+        neighbors |= ((section.x ^ (section.x + 1)) >> shift) == 0 ? 0 : 1 << 3;
+        neighbors |= ((section.z ^ (section.z - 1)) >> shift) == 0 ? 0 : 1 << 4;
+        neighbors |= ((section.z ^ (section.z + 1)) >> shift) == 0 ? 0 : 1 << 5;
+        return neighbors;
+    }
+
+    /** 更新单个 LOD 层；返回值低位为数据变化标志，其余位保存非空气数量。 */
+    private static long insertSectionLvlIntoWorld(WorldEngine into, VoxelizedSection section, WorldSection worldSection) {
+        final long[] vdat = section.section;
+        final int lvl = worldSection.lvl;
+
+        final int msk = (1<<(lvl+1))-1;
+        final int bx = (section.x&msk)<<(4-lvl);
+        final int by = (section.y&msk)<<(4-lvl);
+        final int bz = (section.z&msk)<<(4-lvl);
+
+        int nonAirCount = 0;
+        boolean didStateChange = false;
+        WorldSection belowWorldSection = null;
+        boolean belowDidStateChange = false;
+
+
+
+        // 均匀块无需物化整段数组，避免无意义的写入和缓存抖动。
+        {
+            long[] existing = worldSection._rawOrNull();
+            if (existing == null) {
+                long uniform = worldSection.getUniformValue();
+                boolean allSame = true;
+                if (lvl == 0) {
+                    for (int i = 0; i <= 0xFFF; i++) {
+                        if (vdat[i] != uniform) { allSame = false; break; }
+                    }
+                } else {
+                    int baseVIdx = VoxelizedSection.getBaseIndexForLevel(lvl);
+                    for (int i = baseVIdx; i <= (0xFFF >> (lvl * 3)) + baseVIdx; i++) {
+                        if (Mapper.isSurfaceCarrier(vdat[i]) || vdat[i] != uniform) { allSame = false; break; }
+                    }
+                }
+                if (allSame) {
+                    long unchangedStatus = 0;//didStateChange = false
+                    if (lvl == 0 && !Mapper.isAir(uniform)) {
+                        unchangedStatus |= Integer.toUnsignedLong(4096) << 1;
+                    }
+                    me.cortex.voxy.commonImpl.PerfStats.sectionUniformWriteSkipped.increment();
+                    return unchangedStatus;
+                }
+            }
+        }
+
+        // 按 WorldSection 的 Morton/平面布局写入，保持底层数组顺序不变。
+        {
+            var secD = worldSection.materialize();
+            int baseSec = bx | (bz << 5) | (by << 10);
+            if (lvl == 0) {
+                final int secMsk = 0b1100|(0xf << 5) | (0xf << 10);
+                final int iSecMsk1 = (~secMsk) + 1;
+
+                int secIdx = 0;
+
+                // i.e. instead of doing 4 consecutive blocks, which would all be in the same cache line
+                // do 4 seperate rows so they are in different cache lines, should allow
+                // more instruction pipelining (in theory)
+                for (int i = 0; i <= 0xFFF; i+=4) {
+                    int cSecIdx = secIdx + baseSec;
+                    secIdx = (secIdx + iSecMsk1) & secMsk;
+
+                    long oldId0 = secD[cSecIdx+0]; secD[cSecIdx+0] = vdat[i+0];
+                    long oldId1 = secD[cSecIdx+1]; secD[cSecIdx+1] = vdat[i+1];
+                    long oldId2 = secD[cSecIdx+2]; secD[cSecIdx+2] = vdat[i+2];
+                    long oldId3 = secD[cSecIdx+3]; secD[cSecIdx+3] = vdat[i+3];
+
+                    nonAirCount += Mapper.isNotAirInt(oldId0); didStateChange |= vdat[i+0] != oldId0;
+                    nonAirCount += Mapper.isNotAirInt(oldId1); didStateChange |= vdat[i+1] != oldId1;
+                    nonAirCount += Mapper.isNotAirInt(oldId2); didStateChange |= vdat[i+2] != oldId2;
+                    nonAirCount += Mapper.isNotAirInt(oldId3); didStateChange |= vdat[i+3] != oldId3;
+                }
+            } else {
+                int baseVIdx = VoxelizedSection.getBaseIndexForLevel(lvl);
+
+                int secMsk = 0xF >> lvl;
+                secMsk |= (secMsk << 5) | (secMsk << 10);
+                int iSecMsk1 = (~secMsk) + 1;
+
+                int secIdx = 0;
+                for (int i = baseVIdx; i <= (0xFFF >> (lvl * 3)) + baseVIdx; i++) {
+                    int cSecIdx = secIdx + baseSec;
+                    secIdx = (secIdx + iSecMsk1) & secMsk;
+                    long newId = vdat[i];
+                    if (Mapper.isSurfaceCarrier(newId)) {
+                        if (((cSecIdx >> 10) & 31) != 0 && !Mapper.isAir(secD[cSecIdx - (1 << 10)])) {
+                            int belowIndex = cSecIdx - (1 << 10);
+                            long below = Mapper.applySurfaceCarrier(secD[belowIndex], newId);
+                            didStateChange |= below != secD[belowIndex];
+                            secD[belowIndex] = below;
+                            newId = Mapper.clearSurfaceCarrier(newId);
+                        } else if (((cSecIdx >> 10) & 31) == 0) {
+                            if (belowWorldSection == null) {
+                                belowWorldSection = into.acquire(lvl, worldSection.x, worldSection.y - 1, worldSection.z);
+                            }
+                            int belowIndex = (31 << 10) | (cSecIdx & 0x3FF);
+                            long oldBelow = belowWorldSection.get(belowIndex);
+                            if (!Mapper.isAir(oldBelow)) {
+                                long below = Mapper.applySurfaceCarrier(oldBelow, newId);
+                                if (below != oldBelow) {
+                                    belowWorldSection.materialize()[belowIndex] = below;
+                                    belowDidStateChange = true;
+                                }
+                                newId = Mapper.clearSurfaceCarrier(newId);
+                            } else {
+                                newId = Mapper.restoreSurfaceCarrier(newId);
+                            }
+                        } else {
+                            newId = Mapper.restoreSurfaceCarrier(newId);
+                        }
+                    }
+                    long oldId = secD[cSecIdx];
+                    didStateChange |= newId != oldId;
+                    secD[cSecIdx] = newId;
+                }
+            }
+        }
+
+        if (belowWorldSection != null) {
+            if (belowDidStateChange) {
+                into.markDirty(belowWorldSection, UPDATE_TYPE_BLOCK_BIT, 1 << 1);
+            }
+            belowWorldSection.release();
+        }
+
+        long status = 0;
+        status |= didStateChange?1:0;
+        status |= Integer.toUnsignedLong(nonAirCount)<<1;//13 bits are required because the value can be 4096
+        return status;
+    }
+}
+
+========================================================================
+=== main/java/me/cortex/voxy/commonImpl/VoxyInstance.java ===
+========================================================================
+package me.cortex.voxy.commonImpl;
+
+import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.config.section.SectionStorage;
+import me.cortex.voxy.common.thread.ServiceManager;
+import me.cortex.voxy.common.thread.UnifiedServiceThreadPool;
+import me.cortex.voxy.common.util.MemoryBuffer;
+import me.cortex.voxy.common.world.WorldEngine;
+import me.cortex.voxy.common.world.service.SectionSavingService;
+import me.cortex.voxy.common.world.service.VoxelIngestService;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.StampedLock;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+public abstract class VoxyInstance {
+    // 世界引擎由引用和空闲时间共同决定生命周期，锁只保护 activeWorlds 本身。
+    private volatile boolean isRunning = true;
+    private final Thread worldCleaner;
+    public final BooleanSupplier savingServiceRateLimiter;
+    protected final UnifiedServiceThreadPool threadPool;
+    protected final SectionSavingService savingService;
+    protected final VoxelIngestService ingestService;
+
+    private final StampedLock activeWorldLock = new StampedLock();
+    private final HashMap<WorldIdentifier, WorldEngine> activeWorlds = new HashMap<>();
+
+    protected final ImportManager importManager;
+
+    public VoxyInstance() {
+        Logger.info("Initializing voxy instance");
+        this.threadPool = new UnifiedServiceThreadPool();
+        this.savingService = new SectionSavingService(this.getServiceManager());
+        this.ingestService = new VoxelIngestService(this.getServiceManager());
+        this.importManager = this.createImportManager();
+        this.savingServiceRateLimiter = () -> this.savingService.getTaskCount() < 1200;
+        this.worldCleaner = this.createWorldCleaner();
+        this.worldCleaner.start();
+    }
+
+    private Thread createWorldCleaner() {
+        var cleaner = new Thread(() -> {
+            try {
+                while (this.isRunning) {
+                    Thread.sleep(1000);
+                    this.cleanIdle();
+                }
+            } catch (InterruptedException ignored) {
+            } catch (Exception e) {
+                Logger.error("Exception in world cleaner", e);
+            }
+        });
+        cleaner.setPriority(Thread.MIN_PRIORITY);
+        cleaner.setName("Active world cleaner");
+        cleaner.setDaemon(true);
+        return cleaner;
+    }
+
+    protected void setNumThreads(int threads) {
+        if (threads < 0) {
+            throw new IllegalArgumentException("Thread count must not be negative");
+        }
+        if (this.threadPool.setNumThreads(threads)) {
+            Logger.info("Dedicated voxy thread pool size: " + threads);
+        }
+    }
+
+    public void updateDedicatedThreads() {
+        this.setNumThreads(3);
+    }
+
+    protected ImportManager createImportManager() {
+        return new ImportManager();
+    }
+
+    public ServiceManager getServiceManager() {
+        return this.threadPool.serviceManager;
+    }
+
+    public UnifiedServiceThreadPool getThreadPool() {
+        return this.threadPool;
+    }
+
+    public VoxelIngestService getIngestService() {
+        return this.ingestService;
+    }
+
+    public ImportManager getImportManager() {
+        return this.importManager;
+    }
+
+    public WorldEngine getNullable(WorldIdentifier identifier) {
+        if (!this.isRunning) {
+            return null;
+        }
+        var cache = identifier.cachedEngineObject;
+        WorldEngine world;
+        if (cache == null) {
+            world = null;
+        } else {
+            world = cache.get();
+            if (world == null) {
+                identifier.cachedEngineObject = null;
+            } else {
+                if (world.isLive()) {
+                    if (world.instanceIn != this) {
+                        throw new IllegalStateException("World cannot be in identifier cache, alive and not part of this instance");
+                    }
+                } else {
+                    identifier.cachedEngineObject = null;
+                    world = null;
+                }
+            }
+        }
+        if (world == null) {
+            long stamp = this.activeWorldLock.readLock();
+            world = this.activeWorlds.get(identifier);
+            this.activeWorldLock.unlockRead(stamp);
+            if (world != null) {
+                identifier.cachedEngineObject = new WeakReference<>(world);
+            }
+        }
+        if (world != null) {
+            world.markActive();
+        }
+        return world;
+    }
+
+    public WorldEngine getOrCreate(WorldIdentifier identifier) {
+        return this.getOrCreate(identifier, false);
+    }
+
+    public WorldEngine getOrCreate(WorldIdentifier identifier, boolean incrementRef) {
+        if (!this.isRunning) {
+            Logger.error("Tried getting world object on voxy instance but its not running");
+            return null;
+        }
+        var world = this.getNullable(identifier);
+        if (world != null) {
+            world.markActive();
+            if (incrementRef) {
+                world.acquireRef();
+            }
+            return world;
+        }
+        long stamp = this.activeWorldLock.writeLock();
+
+        if (!this.isRunning) {
+            Logger.error("Tried getting world object on voxy instance but its not running");
+            this.activeWorldLock.unlockWrite(stamp);
+            return null;
+        }
+
+        world = this.activeWorlds.get(identifier);
+        if (world == null) {
+            world = this.createWorld(identifier);
+        }
+        world.markActive();
+
+        if (incrementRef) {
+            world.acquireRef();
+        }
+
+        this.activeWorldLock.unlockWrite(stamp);
+        identifier.cachedEngineObject = new WeakReference<>(world);
+        return world;
+    }
+
+
+    protected abstract SectionStorage createStorage(WorldIdentifier identifier);
+
+    private WorldEngine createWorld(WorldIdentifier identifier) {
+        if (!this.isRunning) {
+            throw new IllegalStateException("Cannot create world while not running");
+        }
+        if (this.activeWorlds.containsKey(identifier)) {
+            throw new IllegalStateException("Existing world with identifier");
+        }
+        Logger.info("Creating new world engine: " + identifier.getLongHash() + "@" + System.identityHashCode(this));
+        var world = new WorldEngine(this.createStorage(identifier), this);
+        world.setSaveCallback(this.savingService::enqueueSave);
+        this.activeWorlds.put(identifier, world);
+        return world;
+    }
+
+    public void cleanIdle() {
+        List<WorldIdentifier> idleWorlds = null;
+        long readStamp = this.activeWorldLock.readLock();
+        try {
+            for (var entry : this.activeWorlds.entrySet()) {
+                if (entry.getValue().isWorldIdle()) {
+                    if (idleWorlds == null) {
+                        idleWorlds = new ArrayList<>();
+                    }
+                    idleWorlds.add(entry.getKey());
+                }
+            }
+        } finally {
+            this.activeWorldLock.unlockRead(readStamp);
+        }
+
+        if (idleWorlds == null) {
+            return;
+        }
+
+        long writeStamp = this.activeWorldLock.writeLock();
+        try {
+            for (var id : idleWorlds) {
+                var world = this.activeWorlds.remove(id);
+                if (world == null) {
+                    continue;
+                }
+                if (!world.isWorldIdle()) {
+                    this.activeWorlds.put(id, world);
+                    continue;
+                }
+                Logger.info("Shutting down idle world: " + id.getLongHash());
+                world.free();
+            }
+        } finally {
+            this.activeWorldLock.unlockWrite(writeStamp);
+        }
+    }
+
+    public void addDebug(List<String> debug) {
+        debug.add("MemoryBuffer, Count/Size (MB): " + MemoryBuffer.getCount() + "/" + (MemoryBuffer.getTotalSize() / 1_000_000));
+        String sectionCounts = this.snapshotWorlds().stream()
+                .map(world -> Integer.toString(world.getActiveSectionCount()))
+                .collect(Collectors.joining(", "));
+        debug.add("I/S/AWSC: " + this.ingestService.getTaskCount() + "/" + this.savingService.getTaskCount() + "/[" + sectionCounts + "]");
+    }
+
+    private List<WorldEngine> snapshotWorlds() {
+        long stamp = this.activeWorldLock.readLock();
+        try {
+            return new ArrayList<>(this.activeWorlds.values());
+        } finally {
+            this.activeWorldLock.unlockRead(stamp);
+        }
+    }
+
+    private void awaitWorldQuiescence(List<WorldEngine> worlds) {
+        long nextReport = System.nanoTime() + 2_000_000_000L;
+        while (true) {
+            int busyWorlds = 0;
+            int loadedSections = 0;
+            for (var world : worlds) {
+                if (world.isLive() && world.isWorldUsed()) {
+                    busyWorlds++;
+                    loadedSections += world.getActiveSectionCount();
+                }
+            }
+            if (busyWorlds == 0) {
+                return;
+            }
+
+            long now = System.nanoTime();
+            if (now >= nextReport) {
+                Logger.warn("Waiting for " + busyWorlds + " Voxy world engine(s) to release; loaded sections: " + loadedSections);
+                nextReport = now + 2_000_000_000L;
+            }
+            LockSupport.parkNanos(1_000_000L);
+        }
+    }
+
+    public void shutdown() {
+        Logger.info("Shutting down voxy instance");
+        this.isRunning = false;
+        this.stopWorldCleaner();
+
+        this.cleanIdle();
+        var worlds = this.snapshotWorlds();
+        this.cancelWorldImports(worlds);
+
+        // Keep the saver alive until final section releases have queued their writes.
+        shutdownService("ingest", this.ingestService::shutdown);
+        this.awaitWorldQuiescence(worlds);
+        shutdownService("saving", this.savingService::shutdown);
+
+        this.freeWorlds();
+        shutdownService("thread pool", this.threadPool::shutdown);
+        Logger.info("Instance shutdown");
+    }
+
+    private void stopWorldCleaner() {
+        this.worldCleaner.interrupt();
+        try {
+            this.worldCleaner.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Logger.error("Interrupted while stopping the Voxy world cleaner", e);
+        }
+    }
+
+    private void cancelWorldImports(List<WorldEngine> worlds) {
+        for (var world : worlds) {
+            this.importManager.cancelImport(world);
+        }
+    }
+
+    private void freeWorlds() {
+        long stamp = this.activeWorldLock.writeLock();
+        try {
+            for (var entry : this.activeWorlds.entrySet()) {
+                entry.getKey().cachedEngineObject = null;
+                var world = entry.getValue();
+                if (world.isLive()) {
+                    world.free();
+                }
+            }
+            this.activeWorlds.clear();
+        } finally {
+            this.activeWorldLock.unlockWrite(stamp);
+        }
+    }
+
+    private void shutdownService(String name, Runnable shutdown) {
+        try {
+            shutdown.run();
+        } catch (Exception e) {
+            Logger.error("Failed to shut down " + name + " service", e);
+        }
+    }
+
+    public boolean isIngestEnabled(WorldIdentifier worldId) {
+        return true;
+    }
+
+    public boolean isRunning() {
+        return this.isRunning;
+    }
+}
+

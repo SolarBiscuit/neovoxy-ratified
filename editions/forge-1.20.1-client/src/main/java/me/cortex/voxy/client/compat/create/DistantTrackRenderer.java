@@ -10,6 +10,7 @@ import com.simibubi.create.content.trains.track.TrackBlock;
 import com.simibubi.create.content.trains.track.TrackShape;
 import me.cortex.voxy.client.compat.LodPipelineHooks;
 import me.cortex.voxy.client.compat.distant.DistantBlockShader;
+import me.cortex.voxy.client.compat.distant.DistantCulling;
 import me.cortex.voxy.client.compat.distant.DistantMesh;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
@@ -27,6 +28,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import org.joml.Matrix4f;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -41,7 +43,17 @@ import static org.lwjgl.opengl.GL30C.glBindVertexArray;
 public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
     public static final DistantTrackRenderer INSTANCE = new DistantTrackRenderer();
     private static final long RECHECK_MS = 5000;
-    private final List<MeshUnit> units = new ArrayList<>();
+    //Client tick time spent baking changed pieces (at least one per tick)
+    private static final long BAKE_BUDGET_NANOS = 3_000_000L;
+    //What is drawn, by piece (section key or curve)
+    private Map<Object, Piece> pieces = new HashMap<>();
+    private final List<MeshUnit> visible = new ArrayList<>();
+    //The network being baked: complete except for toBake. Replaces pieces in one go when done, so a half-baked network is
+    // never shown and the replaced-track table always matches the meshes
+    private Map<Object, Piece> nextPieces;
+    private final ArrayDeque<Piece> toBake = new ArrayDeque<>();
+    //Curve anchors read from the world while their chunk was loaded: a rebuild from afar keeps them
+    private final Map<BlockPos, BlockState> anchors = new HashMap<>();
     private ResourceKey<Level> dimension;
     private long lastCheck;
     private long checksum;
@@ -52,6 +64,32 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
                         com.simibubi.create.content.trains.track.BezierConnection curve) {}
     private record Straight(TrackNode node, TrackNode other, TrackEdge edge) {}
     private record TrackBlockAt(BlockPos pos, BlockState state) {}
+    private record CurveKey(BlockPos first, BlockPos second) {}
+
+    /**
+     * One mesh of the network, the straight tracks of a 16 block section or one curve, with everything it was baked from.
+     * 1.47.0: a changed track rebakes only the pieces it touches; before, any change rebaked the whole network in one tick.
+     */
+    private static final class Piece {
+        final Object key;
+        final List<?> content;
+        //Packed light per sampled position, null while its chunk is not loaded (the light is not known then)
+        final int[] light;
+        final com.simibubi.create.content.trains.track.BezierConnection curve;
+        MeshUnit unit;
+
+        Piece(Object key, List<?> content, int[] light, com.simibubi.create.content.trains.track.BezierConnection curve) {
+            this.key = key;
+            this.content = content;
+            this.light = light;
+            this.curve = curve;
+        }
+
+        boolean sameAs(Piece other) {
+            return this.content.equals(other.content)
+                    && (other.light == null || java.util.Arrays.equals(this.light, other.light));
+        }
+    }
 
     private DistantTrackRenderer() {}
 
@@ -62,6 +100,14 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
         if (mc.level == null || !VoxyConfig.CONFIG.isRenderingEnabled() || !VoxyConfig.CONFIG.distantTracks) {
             this.clear();
             return;
+        }
+        if (this.nextPieces != null) {
+            try {
+                this.bakePending(mc);
+            } catch (Throwable t) {
+                this.bakeFailed(mc, this.checksum, t);
+                return;
+            }
         }
         long now = System.currentTimeMillis();
         boolean changedDimension = !mc.level.dimension().equals(this.dimension);
@@ -76,14 +122,24 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
             return;
         }
         if (!changedDimension && next == this.checksum) return;
+        if (changedDimension) this.clear();
         this.dimension = mc.level.dimension();
+        this.lastCheck = now;
         this.checksum = next;
         try {
             this.rebuild(mc);
         } catch (Throwable t) {
-            this.clear();
-            Logger.error("Distant Create track bake failed", t);
+            this.bakeFailed(mc, next, t);
         }
+    }
+
+    //Draws no tracks until the network changes; with the state reset to "never baked" it would fail again every tick
+    private void bakeFailed(Minecraft mc, long failedChecksum, Throwable t) {
+        this.clear();
+        this.dimension = mc.level.dimension();
+        this.checksum = failedChecksum;
+        this.lastCheck = System.currentTimeMillis();
+        Logger.error("Distant Create track bake failed", t);
     }
 
     @SubscribeEvent
@@ -92,55 +148,61 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
     }
 
     @Override
-    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+    public boolean prepare(Viewport<?> viewport) {
+        this.visible.clear();
         var mc = Minecraft.getInstance();
         if (mc.level == null || !mc.level.dimension().equals(this.dimension)
-                || !VoxyConfig.CONFIG.distantTracks || this.units.isEmpty()) return;
+                || !VoxyConfig.CONFIG.distantTracks || this.pieces.isEmpty()) return false;
         double min = Math.max(16.0, mc.options.getEffectiveRenderDistance() * 16.0);
         double minSq = min * min;
         double max = VoxyConfig.CONFIG.distantTrackMaxChunks == 0
                 ? VoxyConfig.CONFIG.getLodRenderDistanceBlocks()
                 : VoxyConfig.CONFIG.distantTrackMaxChunks * 16.0;
         double maxSq = max * max;
-        boolean bound = false;
-        Matrix4f transform = new Matrix4f();
-        pipeline.setupAndBindOpaque(viewport);
-        for (MeshUnit unit : this.units) {
+        for (Piece piece : this.pieces.values()) {
+            MeshUnit unit = piece.unit;
+            if (unit == null) continue;
             double dx = unit.x - viewport.cameraX;
             double dy = unit.y - viewport.cameraY;
             double dz = unit.z - viewport.cameraZ;
             double distance = dx * dx + dy * dy + dz * dz;
-            if (distance < minSq || distance > maxSq) continue;
-            if (!bound) {
-                DistantBlockShader.get(pipeline).bind();
-                DistantBlockShader.bindTextures();
-                glEnable(GL_DEPTH_TEST);
-                glDepthFunc(depthFunc);
-                glDepthMask(true);
-                glDisable(GL_CULL_FACE);
-                glDisable(GL_BLEND);
-                glEnable(GL_STENCIL_TEST);
-                glStencilFunc(GL_EQUAL, 1, 0x1);
-                glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-                bound = true;
-            }
-            transform.set(viewport.MVP).translate((float) dx, (float) dy, (float) dz);
+            if (distance < minSq || distance > maxSq
+                    || DistantCulling.meshOutside(viewport, unit.mesh, dx, dy, dz)) continue;
+            this.visible.add(unit);
+        }
+        return !this.visible.isEmpty();
+    }
+
+    @Override
+    public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
+        if (this.visible.isEmpty()) return;
+        Matrix4f transform = new Matrix4f();
+        pipeline.setupAndBindOpaque(viewport);
+        DistantBlockShader.get(pipeline).bind();
+        DistantBlockShader.bindTextures();
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(depthFunc);
+        glDepthMask(true);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_EQUAL, 1, 0x1);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        for (MeshUnit unit : this.visible) {
+            transform.set(viewport.MVP).translate((float) (unit.x - viewport.cameraX),
+                    (float) (unit.y - viewport.cameraY), (float) (unit.z - viewport.cameraZ));
             DistantBlockShader.uploadTransform(transform);
             unit.mesh.draw();
         }
-        if (bound) {
-            glBindVertexArray(0);
-            glUseProgram(0);
-            glStencilFunc(GL_EQUAL, 1, me.cortex.voxy.client.core.AbstractRenderPipeline.STENCIL_DRAW_MASK);
-            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-        }
+        this.visible.clear();
+        glBindVertexArray(0);
+        glUseProgram(0);
+        glStencilFunc(GL_EQUAL, 1, me.cortex.voxy.client.core.AbstractRenderPipeline.STENCIL_DRAW_MASK);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     }
 
+    //Collects the network and queues the pieces that differ from what is already baked
     private void rebuild(Minecraft mc) {
-        me.cortex.voxy.client.compat.distant.TrackLodReplacement.clear();
-        this.replacementBlocks.clear();
-        for (MeshUnit unit : this.units) unit.mesh.free();
-        this.units.clear();
         Map<BlockPos, BlockState> blocks = new LinkedHashMap<>();
         List<Turn> turns = new ArrayList<>();
         List<Straight> straights = new ArrayList<>();
@@ -175,14 +237,95 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
             long key = BlockPos.asLong(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
             sections.computeIfAbsent(key, ignored -> new ArrayList<>()).add(new TrackBlockAt(pos, entry.getValue()));
         }
-        for (var entry : sections.entrySet()) bakeSection(mc, entry.getKey(), entry.getValue());
-        for (Turn turn : turns) bakeTurn(mc, turn.curve);
+        Map<Object, Piece> next = new LinkedHashMap<>();
+        for (var entry : sections.entrySet()) {
+            List<TrackBlockAt> content = entry.getValue();
+            content.sort(java.util.Comparator.comparingLong(block -> block.pos.asLong()));//The graph's own order varies
+            int[] light = new int[content.size()];
+            for (int i = 0; i < light.length && light != null; i++) {
+                BlockPos pos = content.get(i).pos;
+                if (!mc.level.isLoaded(pos)) light = null;
+                else light[i] = LevelRenderer.getLightColor(mc.level, pos.above());
+            }
+            next.put(entry.getKey(), new Piece(entry.getKey(), content, light, null));
+        }
+        for (Turn turn : turns) {
+            var curve = turn.curve;
+            BlockPos first = curve.bePositions.getFirst(), second = curve.bePositions.getSecond();
+            //The fields the baked segments and girders are computed from
+            List<?> content = List.of(curve.starts.getFirst(), curve.starts.getSecond(), curve.axes.getFirst(),
+                    curve.axes.getSecond(), curve.normals.getFirst(), curve.normals.getSecond(),
+                    curve.getMaterial().id, curve.hasGirder);
+            int[] light = mc.level.isLoaded(first) && mc.level.isLoaded(second) ? new int[]{
+                    LevelRenderer.getLightColor(mc.level, first.above()),
+                    LevelRenderer.getLightColor(mc.level, second.above())} : null;
+            var key = new CurveKey(first, second);
+            next.put(key, new Piece(key, content, light, curve));
+        }
+        //Pieces an interrupted bake already finished count as baked too
+        Map<Object, Piece> interrupted = this.nextPieces;
+        this.nextPieces = next;
+        this.toBake.clear();
+        for (var entry : next.entrySet()) {
+            Piece wanted = entry.getValue();
+            Piece baked = reusable(interrupted, wanted);
+            if (baked == null) baked = reusable(this.pieces, wanted);
+            if (baked != null) entry.setValue(baked);
+            else this.toBake.add(wanted);
+        }
+        if (interrupted != null) this.freeUnused(interrupted);
+        this.bakePending(mc);
+    }
+
+    private static Piece reusable(Map<Object, Piece> from, Piece wanted) {
+        Piece baked = from == null ? null : from.get(wanted.key);
+        //No unit: not baked yet, or its bake failed and is worth another try
+        return baked != null && baked.unit != null && baked.sameAs(wanted) ? baked : null;
+    }
+
+    //Frees the meshes of from that neither the drawn nor the coming network uses
+    private void freeUnused(Map<Object, Piece> from) {
+        for (var entry : from.entrySet()) {
+            Piece piece = entry.getValue();
+            if (piece.unit == null || this.pieces.get(entry.getKey()) == piece
+                    || this.nextPieces != null && this.nextPieces.get(entry.getKey()) == piece) continue;
+            piece.unit.mesh.free();
+            piece.unit = null;
+        }
+    }
+
+    private void bakePending(Minecraft mc) {
+        long deadline = System.nanoTime() + BAKE_BUDGET_NANOS;
+        Piece piece;
+        while ((piece = this.toBake.poll()) != null) {
+            if (piece.curve != null) this.bakeTurn(mc, piece);
+            else this.bakeSection(mc, piece);
+            if (System.nanoTime() >= deadline) break;
+        }
+        if (!this.toBake.isEmpty()) return;
+        Map<Object, Piece> old = this.pieces;
+        this.pieces = this.nextPieces;
+        this.nextPieces = null;
+        this.visible.clear();
+        this.freeUnused(old);
+        this.replacementBlocks.clear();
+        for (Piece shown : this.pieces.values()) {
+            if (shown.unit == null || shown.curve != null) continue;
+            for (Object entry : shown.content) this.replacementBlocks.add(((TrackBlockAt) entry).pos);
+        }
         me.cortex.voxy.client.compat.distant.TrackLodReplacement.upload(this.replacementBlocks);
     }
 
-    private static void putAnchor(Minecraft mc, BlockPos pos, Map<BlockPos, BlockState> blocks) {
-        BlockState state = mc.level.getBlockState(pos);
-        if (state.getBlock() instanceof TrackBlock) blocks.put(pos, state);
+    private void putAnchor(Minecraft mc, BlockPos pos, Map<BlockPos, BlockState> blocks) {
+        BlockState state;
+        if (mc.level.isLoaded(pos)) {
+            state = mc.level.getBlockState(pos);
+            if (state.getBlock() instanceof TrackBlock) this.anchors.put(pos, state);
+            else this.anchors.remove(pos);
+        } else {
+            state = this.anchors.get(pos);
+        }
+        if (state != null && state.getBlock() instanceof TrackBlock) blocks.put(pos, state);
     }
 
     private static void collectCurveBlocks(Turn turn, java.util.Set<BlockPos> out) {
@@ -234,27 +377,32 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
         return (diff.x > 0) == (diff.z > 0) ? TrackShape.PD : TrackShape.ND;
     }
 
-    private void bakeSection(Minecraft mc, long key, List<TrackBlockAt> blocks) {
+    private void bakeSection(Minecraft mc, Piece piece) {
+        long key = (Long) piece.key;
         int sx = BlockPos.getX(key) << 4, sy = BlockPos.getY(key) << 4, sz = BlockPos.getZ(key) << 4;
         var builder = new DistantMesh.Builder();
-        for (TrackBlockAt entry : blocks) {
-            int light = LevelRenderer.getLightColor(mc.level, entry.pos.above());
-            builder.blockModelLit(entry.state, mc.getBlockRenderer().getBlockModel(entry.state), entry.pos,
-                    entry.pos.getX() - sx, entry.pos.getY() - sy, entry.pos.getZ() - sz,
-                    light & 0xFFFF, light >>> 16 & 0xFFFF);
+        try {
+            for (int i = 0; i < piece.content.size(); i++) {
+                TrackBlockAt entry = (TrackBlockAt) piece.content.get(i);
+                int light = piece.light != null ? piece.light[i] : LevelRenderer.getLightColor(mc.level, entry.pos.above());
+                builder.blockModelLit(entry.state, mc.getBlockRenderer().getBlockModel(entry.state), entry.pos,
+                        entry.pos.getX() - sx, entry.pos.getY() - sy, entry.pos.getZ() - sz,
+                        light & 0xFFFF, light >>> 16 & 0xFFFF);
+            }
+        } catch (Throwable t) {
+            builder.discard();
+            throw t;
         }
         DistantMesh mesh = builder.build();
-        if (mesh != null) {
-            this.units.add(new MeshUnit(mesh, sx, sy, sz));
-            for (TrackBlockAt entry : blocks) this.replacementBlocks.add(entry.pos);
-        }
+        if (mesh != null) piece.unit = new MeshUnit(mesh, sx, sy, sz);
     }
 
-    private void bakeTurn(Minecraft mc, com.simibubi.create.content.trains.track.BezierConnection curve) {
+    private void bakeTurn(Minecraft mc, Piece piece) {
+        var curve = piece.curve;
         BlockPos anchor = curve.bePositions.getFirst();
         BlockPos far = curve.bePositions.getSecond();
-        int lightA = LevelRenderer.getLightColor(mc.level, anchor.above());
-        int lightB = LevelRenderer.getLightColor(mc.level, far.above());
+        int lightA = piece.light != null ? piece.light[0] : LevelRenderer.getLightColor(mc.level, anchor.above());
+        int lightB = piece.light != null ? piece.light[1] : LevelRenderer.getLightColor(mc.level, far.above());
         var builder = new DistantMesh.Builder();
         try {
             var segments = curve.getBakedSegments();
@@ -290,17 +438,23 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
             return;
         }
         DistantMesh mesh = builder.build();
-        if (mesh != null) this.units.add(new MeshUnit(mesh, anchor.getX(), anchor.getY(), anchor.getZ()));
+        if (mesh != null) piece.unit = new MeshUnit(mesh, anchor.getX(), anchor.getY(), anchor.getZ());
     }
 
     private void clear() {
         // Called every tick while tracks are disabled: nothing to do once empty
-        if (this.dimension == null && this.units.isEmpty() && this.replacementBlocks.isEmpty()
+        if (this.dimension == null && this.pieces.isEmpty() && this.nextPieces == null
                 && this.checksum == 0 && this.lastCheck == 0) return;
         me.cortex.voxy.client.compat.distant.TrackLodReplacement.clear();
         this.replacementBlocks.clear();
-        for (MeshUnit unit : this.units) unit.mesh.free();
-        this.units.clear();
+        Map<Object, Piece> drawn = this.pieces, coming = this.nextPieces;
+        this.pieces = new HashMap<>();
+        this.nextPieces = null;
+        this.toBake.clear();
+        this.visible.clear();
+        this.freeUnused(drawn);
+        if (coming != null) this.freeUnused(coming);//unit is null on the ones both held
+        this.anchors.clear();
         this.dimension = null;
         this.checksum = 0;
         this.lastCheck = 0;

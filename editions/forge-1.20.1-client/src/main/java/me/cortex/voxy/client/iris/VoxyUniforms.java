@@ -29,6 +29,26 @@ public class VoxyUniforms {
         return viewport == null || viewport.projection == null ? new Matrix4f() : new Matrix4f(viewport.projection);
     }
 
+    //The viewport's own matrices for the uniforms below, or identity before the first LOD frame. Oculus copies the value as
+    // soon as it has it (MatrixUniform.updateValue, VectorCachedUniform.setFrom), so nothing has to be allocated per call:
+    // these run every frame for every matrix of every program in the pack
+    private static final Matrix4f IDENTITY = new Matrix4f();
+
+    private static Matrix4f sharedViewProjection() {
+        var viewport = viewport();
+        return viewport == null || viewport.MVP == null ? IDENTITY : viewport.MVP;
+    }
+
+    private static Matrix4f sharedModelView() {
+        var viewport = viewport();
+        return viewport == null || viewport.modelView == null ? IDENTITY : viewport.modelView;
+    }
+
+    private static Matrix4f sharedProjection() {
+        var viewport = viewport();
+        return viewport == null || viewport.projection == null ? IDENTITY : viewport.projection;
+    }
+
     public static float dhNearPlane() {
         return VoxyLodValues.dhNearPlane();
     }
@@ -45,24 +65,24 @@ public class VoxyUniforms {
         uniforms
                 .uniform1i(PER_FRAME, "vxRenderDistance", VoxyLodValues::vxRenderDistance)//In chunks
                 .uniform1f(PER_FRAME, "vxFarPlane", VoxyUniforms::dhFarPlane)
-                .uniformMatrix(PER_FRAME, "vxViewProj", VoxyUniforms::getViewProjection)
-                .uniformMatrix(PER_FRAME, "vxViewProjInv", new Inverted(VoxyUniforms::getViewProjection))
-                .uniformMatrix(PER_FRAME, "vxViewProjPrev", new PreviousMat(VoxyUniforms::getViewProjection))
-                .uniformMatrix(PER_FRAME, "vxModelView", VoxyUniforms::getModelView)
-                .uniformMatrix(PER_FRAME, "vxModelViewInv", new Inverted(VoxyUniforms::getModelView))
-                .uniformMatrix(PER_FRAME, "vxModelViewPrev", new PreviousMat(VoxyUniforms::getModelView))
-                .uniformMatrix(PER_FRAME, "vxProj", VoxyUniforms::getProjection)
-                .uniformMatrix(PER_FRAME, "vxProjInv", new Inverted(VoxyUniforms::getProjection))
-                .uniformMatrix(PER_FRAME, "vxProjPrev", new PreviousMat(VoxyUniforms::getProjection));
+                .uniformMatrix(PER_FRAME, "vxViewProj", new Copied(VoxyUniforms::sharedViewProjection))
+                .uniformMatrix(PER_FRAME, "vxViewProjInv", new Inverted(VoxyUniforms::sharedViewProjection))
+                .uniformMatrix(PER_FRAME, "vxViewProjPrev", new PreviousMat(VoxyUniforms::sharedViewProjection))
+                .uniformMatrix(PER_FRAME, "vxModelView", new Copied(VoxyUniforms::sharedModelView))
+                .uniformMatrix(PER_FRAME, "vxModelViewInv", new Inverted(VoxyUniforms::sharedModelView))
+                .uniformMatrix(PER_FRAME, "vxModelViewPrev", new PreviousMat(VoxyUniforms::sharedModelView))
+                .uniformMatrix(PER_FRAME, "vxProj", new Copied(VoxyUniforms::sharedProjection))
+                .uniformMatrix(PER_FRAME, "vxProjInv", new Inverted(VoxyUniforms::sharedProjection))
+                .uniformMatrix(PER_FRAME, "vxProjPrev", new PreviousMat(VoxyUniforms::sharedProjection));
 
         if (IrisShaderPatch.impersonateDistantHorizons()) {
             uniforms
                     .uniform1f(PER_FRAME, "dhNearPlane", VoxyUniforms::dhNearPlane)
                     .uniform1f(PER_FRAME, "dhFarPlane", VoxyUniforms::dhFarPlane)
                     .uniform1i(PER_FRAME, "dhRenderDistance", VoxyUniforms::dhRenderDistanceBlocks)
-                    .uniformMatrix(PER_FRAME, "dhProjection", VoxyUniforms::getProjection)
-                    .uniformMatrix(PER_FRAME, "dhProjectionInverse", new Inverted(VoxyUniforms::getProjection))
-                    .uniformMatrix(PER_FRAME, "dhPreviousProjection", new PreviousMat(VoxyUniforms::getProjection));
+                    .uniformMatrix(PER_FRAME, "dhProjection", new Copied(VoxyUniforms::sharedProjection))
+                    .uniformMatrix(PER_FRAME, "dhProjectionInverse", new Inverted(VoxyUniforms::sharedProjection))
+                    .uniformMatrix(PER_FRAME, "dhPreviousProjection", new PreviousMat(VoxyUniforms::sharedProjection));
         }
     }
 
@@ -70,34 +90,45 @@ public class VoxyUniforms {
 
 
     //? if 1.20.1 {
-    private record Inverted(Supplier<Matrix4f> parent) implements Supplier<Matrix4f> {
+    private static final class Copied implements Supplier<Matrix4f> {
+        private final Supplier<Matrix4f> parent;
+        private final Matrix4f value = new Matrix4f();
+
+        private Copied(Supplier<Matrix4f> parent) {
+            this.parent = parent;
+        }
+
+        public Matrix4f get() {
+            return this.value.set(this.parent.get());
+        }
+    }
+
+    private static final class Inverted implements Supplier<Matrix4f> {
+        private final Supplier<Matrix4f> parent;
+        private final Matrix4f value = new Matrix4f();
+
         private Inverted(Supplier<Matrix4f> parent) {
             this.parent = parent;
         }
 
         public Matrix4f get() {
-            Matrix4f copy = new Matrix4f(this.parent.get());
-            copy.invert();
-            return copy;
-        }
-
-        public Supplier<Matrix4f> parent() {
-            return this.parent;
+            return this.parent.get().invert(this.value);
         }
     }
 
-    private static class PreviousMat implements Supplier<Matrix4f> {
+    private static final class PreviousMat implements Supplier<Matrix4f> {
         private final Supplier<Matrix4f> parent;
-        private Matrix4f previous;
+        private Matrix4f previous = new Matrix4f();
+        private Matrix4f returned = new Matrix4f();
 
         PreviousMat(Supplier<Matrix4f> parent) {
             this.parent = parent;
-            this.previous = new Matrix4f();
         }
 
         public Matrix4f get() {
             Matrix4f previous = this.previous;
-            this.previous = new Matrix4f(this.parent.get());
+            this.previous = this.returned.set(this.parent.get());
+            this.returned = previous;
             return previous;
         }
     }

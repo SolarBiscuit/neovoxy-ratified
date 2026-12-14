@@ -27,7 +27,14 @@ public class ReadonlyCachingLayer extends StorageBackend {
         }
         result = this.onMiss.getSectionData(key, scratch);
         if (result != null) {
-            this.cache.setSectionData(key, result);
+            //The result may live in a compressor's thread local scratch, which the cache's compressor (same class, same
+            // scratch) writes to while reading it: store from a private copy
+            var copy = result.copy();
+            try {
+                this.cache.setSectionData(key, copy);
+            } finally {
+                copy.free();
+            }
         }
         return result;
     }

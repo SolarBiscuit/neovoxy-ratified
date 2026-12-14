@@ -87,8 +87,15 @@ uint unpackAlpha8(float alpha) {
     return uint(round(clamp(alpha, 0.0, 1.0) * 255.0));
 }
 
+//The full-resolution atlas alpha at texPos, for the cutout test and the tint mask (its lowest bit): read once, on first use
+float mip0Alpha = -1.0;
+float sampleMip0Alpha(vec2 texturePos) {
+    if (mip0Alpha < 0.0) mip0Alpha = textureLod(blockModelAtlas, texturePos, 0).a;
+    return mip0Alpha;
+}
+
 bool sampleTintMask(vec2 texturePos) {
-    return (unpackAlpha8(textureLod(blockModelAtlas, texturePos, 0).a) & 1u) != 0u;
+    return (unpackAlpha8(sampleMip0Alpha(texturePos)) & 1u) != 0u;
 }
 
 vec4 clearTintMaskFromColour(vec4 colour) {
@@ -261,12 +268,16 @@ bool useLiveWater() {
     return voxyDebug.z > 0.5 && useIndependentWaterBoundary() && liveWaterSprite.z > liveWaterSprite.x;
 }
 
-vec4 sampleLiveWater() {
+vec2 liveWaterBlockUv() {
     uint face = (interData.x >> 4u) & 7u;
-    vec2 blockUv = face < 2u ? trackLocalPosition.xz : (face < 4u ? trackLocalPosition.xy : trackLocalPosition.zy);
+    return face < 2u ? trackLocalPosition.xz : (face < 4u ? trackLocalPosition.xy : trackLocalPosition.zy);
+}
+
+//dx/dy: screen derivatives of blockUv, taken by the caller while every fragment is still running
+vec4 sampleLiveWater(vec2 blockUv, vec2 dx, vec2 dy) {
     vec2 spriteSize = liveWaterSprite.zw - liveWaterSprite.xy;
     vec2 atlasUv = liveWaterSprite.xy + fract(blockUv) * spriteSize;
-    return textureGrad(vanillaBlockAtlas, atlasUv, dFdx(blockUv) * spriteSize, dFdy(blockUv) * spriteSize);
+    return textureGrad(vanillaBlockAtlas, atlasUv, dx * spriteSize, dy * spriteSize);
 }
 #endif
 
@@ -344,53 +355,14 @@ void main() {
         #endif
         return;
     }
-    if (modelOverflowsLeaf()) {
-        // Leaf card mips use Embeddium's colour (alpha-weighted, no darkening) and vanilla's cutout alpha
-        // (< 96 dropped), so sample them with real derivatives: distant canopies keep the vanilla leaf colour
-        // and close up like cutout_mipped leaves. uv is continuous across the repeated tiles.
-        vec2 du = dFdx(uv), dv = dFdy(uv);
-        if (getFace() == 1u) { du = du.yx; dv = dv.yx; }
-        vec2 cardScale = vec2(2.0) / (vec2(3.0, 2.0)*atlasCells());
-        colour = clearTintMaskFromColour(textureGrad(blockModelAtlas, texPos, du * cardScale, dv * cardScale));
-        if (leafAo < 0.0) {
-            //Distant leaf cube: solid face, the card's holes filled with the sprite's average leaf colour
-            float averageLevel = min(4.0, float(max(textureQueryLevels(blockModelAtlas) - 1, 0)));
-            vec4 average = clearTintMaskFromColour(textureLod(blockModelAtlas, texPos, averageLevel));
-            vec3 fill = average.a > 0.05 ? average.rgb : vec3(0.42);
-            colour.rgb = mix(fill, colour.rgb, clamp(colour.a, 0.0, 1.0));
-            colour.a = 1.0;
-        }
-    } else if (leafCube) {
-        // Leaf cube mips: Embeddium colour, vanilla cutout alpha (see MipGen.leafMip), sampled with real
-        // derivatives like vanilla cutout_mipped leaves: distant canopies close up instead of aliasing into
-        // speckle from full-resolution samples.
-        vec2 uvSmol = uv * leafScale * (1.0/(vec2(3.0,2.0)*atlasCells()));
-        vec2 dx = dFdx(uvSmol);
-        vec2 dy = dFdy(uvSmol);
-        if ((leafTransform & 1u) != 0u) { dx = dx.yx; dy = dy.yx; }
-        if ((leafTransform & 2u) != 0u) { dx.x = -dx.x; dy.x = -dy.x; }
-        if ((leafTransform & 4u) != 0u) { dx.y = -dx.y; dy.y = -dy.y; }
-        colour = clearTintMaskFromColour(textureGrad(blockModelAtlas, texPos, dx, dy));
-    } else {
-        vec2 uvSmol = uv*(1.0/(vec2(3.0,2.0)*atlasCells()));
-        vec2 dx = dFdx(uvSmol);
-        vec2 dy = dFdy(uvSmol);
-        if ((leafTransform & 1u) != 0u) { dx = dx.yx; dy = dy.yx; }
-        if ((leafTransform & 2u) != 0u) { dx.x = -dx.x; dy.x = -dy.x; }
-        if ((leafTransform & 4u) != 0u) { dx.y = -dx.y; dy.y = -dy.y; }
-        colour = textureGrad(blockModelAtlas, texPos, dx, dy);
-        colour = clearTintMaskFromColour(colour);
-        #if defined(TRANSLUCENT) && !defined(PATCHED_SHADER)
-        if (useLiveWater()) {
-            colour = sampleLiveWater();
-        }
-        #endif
-        if (useCoarseFluidProxy() && colour.a == 0.0f) {
-            vec2 faceCentre = getBaseUV() + vec2(0.5f) / (vec2(3.0f, 2.0f)*atlasCells());
-            colour = clearTintMaskFromColour(textureLod(blockModelAtlas, faceCentre, 0));
-        }
-    }
 
+    //1.47.0: every derivative is taken first, then the fragments that cannot draw leave, and only the rest read the atlas.
+    // Fragments outside the quad or owned by a built vanilla chunk used to pay for the (often anisotropic) fetch as well
+    vec2 uvDx = dFdx(uv), uvDy = dFdy(uv);
+    #if defined(TRANSLUCENT) && !defined(PATCHED_SHADER)
+    vec2 liveWaterUv = liveWaterBlockUv();
+    vec2 liveWaterDx = dFdx(liveWaterUv), liveWaterDy = dFdy(liveWaterUv);
+    #endif
     #ifdef VOXY_EXT_RUN_FRAGMENT
     //Derivatives for the extension normal must be taken before the helper invocations leave
     vec3 voxyExtGeo = normalize(cross(dFdx(trackLocalPosition), dFdy(trackLocalPosition)));
@@ -428,6 +400,52 @@ void main() {
         return;
     }
 
+    if (modelOverflowsLeaf()) {
+        // Leaf card mips use Embeddium's colour (alpha-weighted, no darkening) and vanilla's cutout alpha
+        // (< 96 dropped), so sample them with real derivatives: distant canopies keep the vanilla leaf colour
+        // and close up like cutout_mipped leaves. uv is continuous across the repeated tiles.
+        vec2 du = uvDx, dv = uvDy;
+        if (getFace() == 1u) { du = du.yx; dv = dv.yx; }
+        vec2 cardScale = vec2(2.0) / (vec2(3.0, 2.0)*atlasCells());
+        colour = clearTintMaskFromColour(textureGrad(blockModelAtlas, texPos, du * cardScale, dv * cardScale));
+        if (leafAo < 0.0) {
+            //Distant leaf cube: solid face, the card's holes filled with the sprite's average leaf colour
+            float averageLevel = min(4.0, float(max(textureQueryLevels(blockModelAtlas) - 1, 0)));
+            vec4 average = clearTintMaskFromColour(textureLod(blockModelAtlas, texPos, averageLevel));
+            vec3 fill = average.a > 0.05 ? average.rgb : vec3(0.42);
+            colour.rgb = mix(fill, colour.rgb, clamp(colour.a, 0.0, 1.0));
+            colour.a = 1.0;
+        }
+    } else if (leafCube) {
+        // Leaf cube mips: Embeddium colour, vanilla cutout alpha (see MipGen.leafMip), sampled with real
+        // derivatives like vanilla cutout_mipped leaves: distant canopies close up instead of aliasing into
+        // speckle from full-resolution samples.
+        vec2 uvSmol = leafScale * (1.0/(vec2(3.0,2.0)*atlasCells()));
+        vec2 dx = uvDx * uvSmol;
+        vec2 dy = uvDy * uvSmol;
+        if ((leafTransform & 1u) != 0u) { dx = dx.yx; dy = dy.yx; }
+        if ((leafTransform & 2u) != 0u) { dx.x = -dx.x; dy.x = -dy.x; }
+        if ((leafTransform & 4u) != 0u) { dx.y = -dx.y; dy.y = -dy.y; }
+        colour = clearTintMaskFromColour(textureGrad(blockModelAtlas, texPos, dx, dy));
+    } else {
+        vec2 uvSmol = 1.0/(vec2(3.0,2.0)*atlasCells());
+        vec2 dx = uvDx * uvSmol;
+        vec2 dy = uvDy * uvSmol;
+        if ((leafTransform & 1u) != 0u) { dx = dx.yx; dy = dy.yx; }
+        if ((leafTransform & 2u) != 0u) { dx.x = -dx.x; dy.x = -dy.x; }
+        if ((leafTransform & 4u) != 0u) { dx.y = -dx.y; dy.y = -dy.y; }
+        colour = textureGrad(blockModelAtlas, texPos, dx, dy);
+        colour = clearTintMaskFromColour(colour);
+        #if defined(TRANSLUCENT) && !defined(PATCHED_SHADER)
+        if (useLiveWater()) {
+            colour = sampleLiveWater(liveWaterUv, liveWaterDx, liveWaterDy);
+        }
+        #endif
+        if (useCoarseFluidProxy() && colour.a == 0.0f) {
+            vec2 faceCentre = getBaseUV() + vec2(0.5f) / (vec2(3.0f, 2.0f)*atlasCells());
+            colour = clearTintMaskFromColour(textureLod(blockModelAtlas, faceCentre, 0));
+        }
+    }
 
     //Also, small quad is really fking over the mipping level somehow
     #ifndef TRANSLUCENT
@@ -436,7 +454,7 @@ void main() {
     //Models that never discard (solid blocks) skip the exact-texel alpha fetch entirely
     bool cutoutDiscard = false;
     if (useDiscard()) {
-        float cutoutAlpha = (useBalancedLeafCutout() || mippedLeaf) ? colour.a : textureLod(blockModelAtlas, texPos, 0).a;
+        float cutoutAlpha = (useBalancedLeafCutout() || mippedLeaf) ? colour.a : sampleMip0Alpha(texPos);
         if (useBalancedLeafCutout() && sparseBalancedLeafHole(localUV, leafHash)) cutoutAlpha = 0.0f;
         if (leafCard && leafAo < 0.0) cutoutAlpha = 1.0f;//distant leaf cube: solid
         //Leaves (cards and cubes): vanilla cutout_mipped alpha test (0.5) on the mipped alpha
@@ -447,7 +465,7 @@ void main() {
     if (cutoutDiscard) {
     //if (useDiscard() && (colour.a <= 0.1f)) {
     #else
-    if (textureLod(blockModelAtlas, texPos, 0).a == 0.0f) {
+    if (sampleMip0Alpha(texPos) == 0.0f) {
     #endif
         //This is stupidly stupidly bad for divergence
         //TODO: FIXME, basicly what this do is sample the exact pixel (no lod) for discarding, this stops mipmapping fucking it over

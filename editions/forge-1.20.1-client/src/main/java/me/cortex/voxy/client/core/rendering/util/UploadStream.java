@@ -110,7 +110,7 @@ public class UploadStream {
             this.offset += size;
         }
 
-        if (this.caddr + size > this.uploadBuffer.size()) {
+        if (addr + size > this.uploadBuffer.size()) {
             throw new IllegalStateException();
         }
 

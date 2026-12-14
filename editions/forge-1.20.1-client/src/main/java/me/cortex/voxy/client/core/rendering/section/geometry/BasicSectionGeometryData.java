@@ -7,8 +7,8 @@ import me.cortex.voxy.common.util.ThreadUtils;
 
 import static org.lwjgl.opengl.ARBSparseBuffer.*;
 import static org.lwjgl.opengl.GL11C.*;
-import static org.lwjgl.opengl.GL15C.GL_ARRAY_BUFFER;
 import static org.lwjgl.opengl.GL15C.glBindBuffer;
+import static org.lwjgl.opengl.GL31C.GL_COPY_WRITE_BUFFER;
 
 public class BasicSectionGeometryData implements IGeometryData {
     public static final int SECTION_METADATA_SIZE = 32;
@@ -78,17 +78,26 @@ public class BasicSectionGeometryData implements IGeometryData {
     }
 
     private long sparseCommitment = 0;//Tracks the current range of the allocated sparse buffer
+    private long sparsePageSize = 0;
     public void ensureAccessable(int maxElementAccess) {
-        long size = (Integer.toUnsignedLong(maxElementAccess)*8L+65535L)&~65535L;
         //If we are a sparse buffer, ensure the memory upto the requested size is allocated
         if (this.geometryBuffer.isSparse()) {
-            if (this.sparseCommitment < size) {//if we try to access memory outside the allocation range, allocate it
-                glBindBuffer(GL_ARRAY_BUFFER, this.geometryBuffer.id);
-                size += 65536L*1024;//increase size by 64mb to prevent driver allocation thrashing
-                size = Math.min(size, this.geometryBuffer.size() & ~65535L);//Never commit past the end of the buffer
+            long required = Integer.toUnsignedLong(maxElementAccess)*8L;
+            if (this.sparseCommitment < required) {//if we try to access memory outside the allocation range, allocate it
+                if (this.sparsePageSize == 0) {
+                    this.sparsePageSize = Math.max(65536L, glGetInteger(GL_SPARSE_BUFFER_PAGE_SIZE_ARB));
+                }
+                long page = this.sparsePageSize;
+                long size = required + 65536L*1024;//increase size by 64mb to prevent driver allocation thrashing
+                size = ((size + page - 1)/page)*page;
+                //Never commit past the end of the buffer. The end itself is always a valid commit boundary; rounding it down
+                // left up to a page of the arena uncommitted, and geometry written there was dropped
+                size = Math.min(size, this.geometryBuffer.size());
                 if (size <= this.sparseCommitment) return;
-                glBufferPageCommitmentARB(GL_ARRAY_BUFFER, this.sparseCommitment, size-this.sparseCommitment, true);
-                glBindBuffer(GL_ARRAY_BUFFER, 0);
+                //Bound to the copy target: GL_ARRAY_BUFFER is tracked by Minecraft and other mods
+                glBindBuffer(GL_COPY_WRITE_BUFFER, this.geometryBuffer.id);
+                glBufferPageCommitmentARB(GL_COPY_WRITE_BUFFER, this.sparseCommitment, size-this.sparseCommitment, true);
+                glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
                 //Logger.info("Resizing sparse: " + this.sparseCommitment + ", " + (size-this.sparseCommitment));
                 this.sparseCommitment = size;
             }
@@ -130,9 +139,9 @@ public class BasicSectionGeometryData implements IGeometryData {
             gpuMemory = Capabilities.INSTANCE.getFreeDedicatedGpuMemory();
         }
         if (this.geometryBuffer.isSparse()) {
-            glBindBuffer(GL_ARRAY_BUFFER, this.geometryBuffer.id);
-            glBufferPageCommitmentARB(GL_ARRAY_BUFFER, 0, this.sparseCommitment, false);
-            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, this.geometryBuffer.id);
+            glBufferPageCommitmentARB(GL_COPY_WRITE_BUFFER, 0, this.sparseCommitment, false);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         }
 
         glFinish();

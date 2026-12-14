@@ -62,6 +62,25 @@ void main() {
         discard;//overscan margin: no vanilla there, the LOD draws
     }
     float vanillaDepth = texture(depthTex, screenUv * scaleFactor).r;
+    if (ownershipMode == 1) {
+        //1.46.1: the overscanned LOD texel lies across screen pixels (its grid is 1/1.1 of a pixel, never aligned) and the
+        // image is shown for several frames while the view drifts, so it must hold the LOD content of every screen pixel
+        // it can land on. One nearest sample took the guard from a neighbour: over water at a grazing angle that pixel's
+        // seabed is a block or more nearer, the guard then rejected the LOD seabed, the LOD water was stored over
+        // nothing, and the water blend (scalar alpha) showed the sand through it untinted: a pale band at the hand-over
+        // that only appeared while the refresh rate was engaged. The guard now uses the farthest of the 3x3 screen pixels
+        // around the texel, and a texel touching sky gets none. The composite still decides per screen pixel.
+        ivec2 depthSize = textureSize(depthTex, 0);
+        ivec2 centre = ivec2(floor(screenUv * scaleFactor * vec2(depthSize)));
+        for (int i = 0; i < 9; i++) {
+            ivec2 p = clamp(centre + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), depthSize - 1);
+            float tap = texelFetch(depthTex, p, 0).r;
+            if (abs(tap - FAR) < 1e-5) {
+                discard;
+            }
+            vanillaDepth = REDUCTION(vanillaDepth, tap);
+        }
+    }
     if (abs(vanillaDepth - FAR) < 1e-5) {
         discard;
     }

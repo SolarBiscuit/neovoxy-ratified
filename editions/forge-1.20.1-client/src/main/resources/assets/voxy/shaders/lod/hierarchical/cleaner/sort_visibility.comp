@@ -20,8 +20,8 @@ layout(binding = OUTPUT_BUFFER_BINDING, std430) restrict volatile buffer Minimum
 //Returns the id of the max value
 uint atomicDerefMaxExchangeGlobal(uint atId, uint id) {
     const uint value = visibility[id];
+    uint existingId = minVisIds[atId];
     while (true) {
-        const uint existingId = minVisIds[atId];//TODO: check that this does what we want, and that it obtains the value of atValue, at this point
         if (existingId == id) {//If we are trying to insert self, return -1
             return uint(-1);
         }
@@ -38,6 +38,8 @@ uint atomicDerefMaxExchangeGlobal(uint atId, uint id) {
         if (c == existingId) {
             return existingId;
         }
+        //Retry against what the swap saw: a plain re-read may legally return the stale value forever (GPU hang)
+        existingId = c;
     }
 }
 
@@ -59,8 +61,8 @@ shared uint initalSort[OUTPUT_SIZE];
 //Returns the id of the max value
 uint atomicDerefMaxExchangeLocal(uint atId, uint id) {
     const uint value = visibility[id&((1u<<31)-1)];//id can be an external (flagged) id displaced further down the list
+    uint existingId = initalSort[atId];
     while (true) {
-        const uint existingId = initalSort[atId];//TODO: check that this does what we want, and that it obtains the value of atValue, at this point
         if (existingId == id) {//If we are trying to insert self, return -1
             return uint(-1);
         }
@@ -77,6 +79,8 @@ uint atomicDerefMaxExchangeLocal(uint atId, uint id) {
         if (c == existingId) {
             return existingId;
         }
+        //Retry against what the swap saw: a plain re-read may legally return the stale value forever (GPU hang)
+        existingId = c;
     }
 }
 void bubbleSortInital(uint vis, uint id) {

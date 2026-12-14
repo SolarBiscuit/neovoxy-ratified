@@ -95,6 +95,17 @@ void setupScreenspace(in UnpackedNode node) {
     //vec4 P111 = MVP * vec4(basePos+vec3(1,1,1)*(32<<node.lodLevel), 1);
 
 
+    //The node reaches behind the camera plane: dividing by w <= 0 mirrors those corners, which gave such a node (always
+    // one the camera is in or next to) an arbitrary size and box, so it could be culled or left coarse. Its projected
+    // size has no bound: fill the screen (isCulledByHiz never culls a full-screen box) and always refine
+    float minW = min(min(min(P000.w, P100.w), min(P001.w, P101.w)), min(min(P010.w, P110.w), min(P011.w, P111.w)));
+    if (minW <= 1e-4f) {
+        _screenSize = 1e30f;
+        _minBB = vec3(0.0f);
+        _maxBB = vec3(1.0f);
+        return;
+    }
+
     //Perspective divide + convert to screenspace (i.e. range 0->1 if within viewport)
     vec3 p000 = NDC2SCREEN(P000.xyz/P000.w);
     vec3 p100 = NDC2SCREEN(P100.xyz/P100.w);

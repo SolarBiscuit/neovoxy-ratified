@@ -27,9 +27,19 @@ public final class DistantMesh {
     private final int vao;
     private final int vbo;
     private final int quads;
+    /** Bounds of the vertices, in the mesh's own space (culling). */
+    public final float minX, minY, minZ, maxX, maxY, maxZ;
 
     public DistantMesh(ByteBuffer data, int quads) {
         this.quads = quads;
+        float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+        for (int vertex = 0, at = data.position(); vertex < quads * 4; vertex++, at += STRIDE) {
+            float x = data.getFloat(at), y = data.getFloat(at + 4), z = data.getFloat(at + 8);
+            x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z);
+            x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
+        }
+        this.minX = x0; this.minY = y0; this.minZ = z0;
+        this.maxX = x1; this.maxY = y1; this.maxZ = z1;
         ensureIndices(quads);
         this.vbo = glCreateBuffers();
         glNamedBufferData(this.vbo, data, GL_STATIC_DRAW);
@@ -73,8 +83,9 @@ public final class DistantMesh {
             indices[i] = v; indices[i + 1] = v + 1; indices[i + 2] = v + 2;
             indices[i + 3] = v + 2; indices[i + 4] = v + 3; indices[i + 5] = v;
         }
-        if (indexBuffer != 0) glDeleteBuffers(indexBuffer);
-        indexBuffer = glCreateBuffers();
+        //1.47.0: grown in place. Every mesh's VAO references this buffer by name; deleting it unbound it from the VAO that
+        // was current (its next draw read indices from address 0) and left the others on an orphaned object
+        if (indexBuffer == 0) indexBuffer = glCreateBuffers();
         glNamedBufferData(indexBuffer, indices, GL_STATIC_DRAW);
         indexCapacity = capacity;
     }

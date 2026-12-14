@@ -50,16 +50,18 @@ public class LMDBStorageBackend extends StorageBackend {
             try {
                 return this.synchronizedTransaction(transaction);
             } catch (Throwable e) {
-                if (e.getMessage().startsWith("Code: -30792")) {
+                if (e.getMessage() != null && e.getMessage().startsWith("Code: -30792")) {//MDB_MAP_FULL
                     if (this.resizeLock.tryLock()) {
-                        //We must wait until all the other transactions have finished before we can resize
-                        while (this.accessingCounts.get() != 0) {
-                            Thread.onSpinWait();
+                        try {
+                            //We must wait until all the other transactions have finished before we can resize
+                            while (this.accessingCounts.get() != 0) {
+                                Thread.onSpinWait();
+                            }
+
+                            this.growEnv();
+                        } finally {
+                            this.resizeLock.unlock();//A failed resize must not leave every reader spinning
                         }
-
-                        this.growEnv();
-
-                        this.resizeLock.unlock();
                     }
                 } else {
                     throw e;

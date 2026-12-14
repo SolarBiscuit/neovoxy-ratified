@@ -94,6 +94,8 @@
   "voxy.config.perf.lodRefreshRate.hz": "%s Hz",
   "voxy.config.perf.capLodDetail": "Cap LOD detail at 1080p",
   "voxy.config.perf.capLodDetail.tooltip": "Render quality is measured in screen pixels, so above 1080p the same setting drew more LOD geometry (about 1.8x at 1440p, 4x at 4K). With this on, higher resolutions get the same LOD detail as 1080p. Lower resolutions are unchanged.",
+  "voxy.config.perf.mergeLodWater": "Merge LOD water",
+  "voxy.config.perf.mergeLodWater.tooltip": "Draws flat water in the LODs as large quads instead of one quad per block: an open ocean section goes from 1024 quads to 4. The surface stays where it was. With a mod that adds waves to LOD water, the nearest detail levels stay unmerged so the waves keep working. Changing this reloads the LOD renderer.",
   "voxy.config.perf.caveCulling": "Cave culling",
   "voxy.config.perf.caveCulling.tooltip": "Unlit cave air with solid ground above it is meshed as solid rock, so the walls of caves that cannot be seen from the surface are not drawn (about half of all LOD geometry in typical worlds). Distant cave entrances show a dark rock cap where the daylight ends. Only in dimensions with daylight. Reload the renderer after toggling.",
   "voxy.config.perf.distantLeafCubes": "Distant leaf cubes from",
