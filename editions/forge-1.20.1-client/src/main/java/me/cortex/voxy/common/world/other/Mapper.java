@@ -44,6 +44,17 @@ import java.util.function.Consumer;
 // variaty of things
 /** 1.20.1 Forge 的方块/生物群系 ID 映射器，编码布局与主版本一致。 */
 public class Mapper {
+    //1.47.4: mapping entries are read with a byte budget. NbtIo.readCompressed(InputStream) reads with no limit, so a
+    // corrupt or crafted entry (shared Redis storage, a copied save) could exhaust the heap. A real entry is a few KB
+    private static final long MAX_MAPPING_NBT_BYTES = 4L * 1024L * 1024L;
+
+    static net.minecraft.nbt.CompoundTag readMappingNbt(byte[] data) throws IOException {
+        try (var in = new java.io.DataInputStream(new java.io.BufferedInputStream(
+                new java.util.zip.GZIPInputStream(new ByteArrayInputStream(data))))) {
+            return NbtIo.read(in, new NbtAccounter(MAX_MAPPING_NBT_BYTES));
+        }
+    }
+
     private static final long SURFACE_CARRIER_BLOCK_MASK = (1L << 20) - 1L;
     private static final long SURFACE_CARRIER_FLAG = 1L << 20;
     private static final long SURFACE_CARRIER_MASK = SURFACE_CARRIER_FLAG | SURFACE_CARRIER_BLOCK_MASK;
@@ -529,7 +540,7 @@ public class Mapper {
 
         public static StateEntry deserialize(int id, byte[] data, boolean[] forceResave) {
             try {
-                var compound = NbtIo.readCompressed(new ByteArrayInputStream(data));
+                var compound = readMappingNbt(data);
                 if (compound.getInt("id") != id) {
                     throw new IllegalStateException("Encoded id != expected id");
                 }
@@ -580,7 +591,7 @@ public class Mapper {
 
         public static BiomeEntry deserialize(int id, byte[] data) {
             try {
-                var compound = NbtIo.readCompressed(new ByteArrayInputStream(data));
+                var compound = readMappingNbt(data);
                 if (compound.getInt("id") != id) {
                     throw new IllegalStateException("Encoded id != expected id");
                 }

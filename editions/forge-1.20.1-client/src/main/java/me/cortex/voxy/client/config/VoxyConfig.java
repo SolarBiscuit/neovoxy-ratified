@@ -8,7 +8,6 @@ import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.util.cpu.CpuLayout;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 
-import java.io.FileReader;
 import java.io.IOException;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
@@ -95,6 +94,9 @@ public class VoxyConfig
     public int hiddenLodCoarsening = 0;
     //LOD geometry VRAM budget in MB, 0 = automatic (sized from the card's VRAM)
     public int lodMemoryBudgetMb = 0;
+    //1.47.4 (M1): heap for idle LOD sections in MB per world, 0 = automatic (a 64th of the max heap, 64-512 MB). Read when
+    // a world opens (WorldEngine.sectionCacheSizeForMb)
+    public int sectionCacheMb = 0;
 
     public String ssaoMode;
 
@@ -203,7 +205,9 @@ public class VoxyConfig
         if (VoxyCommon.isAvailable()) {
             var path = getConfigPath();
             if (Files.exists(path)) {
-                try (FileReader reader = new FileReader(path.toFile())) {
+                //1.47.4: UTF-8 like save() (FileReader used the platform charset), and a file Gson cannot parse is kept
+                // beside the new one instead of failing class init (the game did not start) or being overwritten
+                try (var reader = Files.newBufferedReader(path, java.nio.charset.StandardCharsets.UTF_8)) {
                     var conf = GSON.fromJson(reader, VoxyConfig.class);
                     if (conf != null) {
                         conf.sanitize();
@@ -214,8 +218,9 @@ public class VoxyConfig
                     } else {
                         Logger.error("Failed to load voxy config, resetting");
                     }
-                } catch (IOException e) {
-                    Logger.error("Could not parse config", e);
+                } catch (IOException | RuntimeException e) {
+                    Logger.error("Could not parse config, resetting it to the defaults", e);
+                    keepBrokenConfig(path);
                 }
             }
             Logger.info("Config doesnt exist, creating new");
@@ -295,6 +300,7 @@ public class VoxyConfig
         this.lodDistanceFalloff = clamp(this.lodDistanceFalloff, 0, 8);
         this.hiddenLodCoarsening = clamp(this.hiddenLodCoarsening, 0, HIDDEN_LOD_THRESHOLDS.length - 1);
         this.lodMemoryBudgetMb = this.lodMemoryBudgetMb <= 0 ? 0 : clamp(this.lodMemoryBudgetMb, 256, 16384);
+        this.sectionCacheMb = this.sectionCacheMb <= 0 ? 0 : clamp(this.sectionCacheMb, 16, 2048);
         if (!"water".equals(this.biomeBlendScope) && !"water_grass".equals(this.biomeBlendScope)) {
             this.biomeBlendScope = "water";
         }
@@ -367,7 +373,18 @@ public class VoxyConfig
     }
 
     private static int clamp(int value, int min, int max) { return Math.max(min, Math.min(max, value)); }
-    private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
+    //1.47.4: Gson reads NaN and Infinity (lenient), and Math.max/min pass NaN through
+    private static float clamp(float value, float min, float max) { return Float.isFinite(value) ? Math.max(min, Math.min(max, value)) : min; }
+
+    private static void keepBrokenConfig(Path path) {
+        try {
+            var broken = path.resolveSibling(path.getFileName() + ".broken");
+            Files.move(path, broken, StandardCopyOption.REPLACE_EXISTING);
+            Logger.warn("The unreadable config was kept as " + broken);
+        } catch (IOException | RuntimeException e) {
+            Logger.error("Could not keep the unreadable config", e);
+        }
+    }
 
     private static Path getConfigPath() {
         return VoxyCommon.getPlatformUtil().getConfigDir().resolve("voxy-config.json");

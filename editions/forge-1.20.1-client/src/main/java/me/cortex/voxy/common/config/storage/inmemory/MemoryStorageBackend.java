@@ -60,6 +60,11 @@ public class MemoryStorageBackend extends StorageBackend {
         synchronized (map) {
             var data = map.get(key);
             if (data != null) {
+                //1.47.4: the other backends check this; a copy past the scratch buffer corrupts native memory
+                if (data.size > scratch.size) {
+                    throw new me.cortex.voxy.common.config.section.CorruptSectionDataException(
+                            "In-memory section " + key + " is " + data.size + " bytes, the scratch buffer " + scratch.size);
+                }
                 data.cpyTo(scratch.address);
                 return scratch.subSize(data.size);
             } else {
@@ -123,9 +128,18 @@ public class MemoryStorageBackend extends StorageBackend {
     }
 
     @Override
+    //1.47.4: safe to call twice (the buffers were freed again: a native double free)
     public void close() {
-        java.util.Arrays.stream(this.maps).map(Long2ObjectMap::values).flatMap(ObjectCollection::stream).forEach(MemoryBuffer::free);
-        this.idMappings.values().forEach(MemoryUtil::memFree);
+        for (var map : this.maps) {
+            synchronized (map) {
+                map.values().forEach(MemoryBuffer::free);
+                map.clear();
+            }
+        }
+        synchronized (this.idMappings) {
+            this.idMappings.values().forEach(MemoryUtil::memFree);
+            this.idMappings.clear();
+        }
     }
 
     public static class Config extends StorageConfig {

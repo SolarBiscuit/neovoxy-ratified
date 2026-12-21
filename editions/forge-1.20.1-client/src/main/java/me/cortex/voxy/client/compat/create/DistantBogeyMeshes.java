@@ -13,11 +13,24 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.HashMap;
 import java.util.Map;
 
-final class DistantBogeyMeshes {
+public final class DistantBogeyMeshes {
     private static final Map<String, DistantMesh> CACHE = new HashMap<>();
     private static boolean errored;
 
     private DistantBogeyMeshes() {}
+
+    /**
+     * 1.47.4: frees the cached bogey meshes (render thread). They were kept for the whole game: GPU buffers never
+     * freed, and after a resource reload the old atlas UVs were drawn. Called when the Create renderer clears (leaving a
+     * world or dimension, LODs off) and before a model reload. Touches no Create class, so it is safe without Create.
+     */
+    public static void clear() {
+        for (DistantMesh mesh : CACHE.values()) {
+            if (mesh != null) mesh.free();
+        }
+        CACHE.clear();
+        errored = false;
+    }
 
     static DistantMesh get(ResourceLocation styleId, ResourceLocation sizeId, CompoundTag data) {
         String key = styleId + "|" + sizeId;

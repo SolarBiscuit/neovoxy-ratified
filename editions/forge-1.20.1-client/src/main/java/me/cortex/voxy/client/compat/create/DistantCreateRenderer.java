@@ -755,6 +755,7 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
 
     private void clear() {
         IntegratedContraptionTracker.clear();
+        DistantBogeyMeshes.clear();
         for (Snapshot snapshot : this.snapshots.values()) {
             if (snapshot.mesh != null) snapshot.mesh.free();
         }

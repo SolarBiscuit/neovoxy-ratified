@@ -617,8 +617,17 @@ public final class LodShaderExtensions {
      * A mesh thread still holding the old table finishes its section with it; that section is queued again by the
      * remesh or rebuild that called this.
      */
-    private static void forgetEmitterWords() {
+    static void forgetEmitterWords() {
         EMITTER_TABLES.clear();
+        columnTable = null;//1.47.4: the column kinds too (both hold the world's Mapper)
+    }
+
+    /**
+     * 1.47.4: world left (ClientSessionEvents.sessionEnd). The emitter and column tables held the old world's
+     * {@code Mapper}, and through it its block states and biomes, until the next world's first report replaced them.
+     */
+    public static void onSessionEnd() {
+        forgetEmitterWords();
     }
     private static final ThreadLocal<long[]> EMITTER_BUFFER = ThreadLocal.withInitial(() -> new long[MAX_SECTION_EMITTERS]);
 
@@ -1012,8 +1021,23 @@ public final class LodShaderExtensions {
     private static final Pattern MEMBER_LAYOUT = Pattern.compile("layout\\s*\\([^)]*\\)");
 
     /** Common code with a VOXY_EXT_KEEP_BLOCK_n macro (a uint read from that block) after each uniform block. */
-    private static String markUniformBlocks(String common, List<String> macros) {
-        Matcher block = UNIFORM_BLOCK.matcher(common);
+    /** 1.47.4: comments blanked to spaces, newlines kept, so every offset still points at the same text. */
+    static String maskComments(String glsl) {
+        Matcher comment = COMMENTS.matcher(glsl);
+        if (!comment.find()) return glsl;
+        char[] out = glsl.toCharArray();
+        do {
+            for (int i = comment.start(); i < comment.end(); i++) {
+                if (out[i] != '\n') out[i] = ' ';
+            }
+        } while (comment.find());
+        return new String(out);
+    }
+
+    //1.47.4: blocks are found in a copy without comments. A commented-out block was marked too, and its #define (on a
+    // new line, so out of a // comment) named a block that does not exist: the extension's LOD code failed to compile
+    static String markUniformBlocks(String common, List<String> macros) {
+        Matcher block = UNIFORM_BLOCK.matcher(maskComments(common));
         StringBuilder out = new StringBuilder();
         int last = 0;
         while (block.find()) {

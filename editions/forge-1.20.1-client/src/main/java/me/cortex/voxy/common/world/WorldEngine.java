@@ -68,6 +68,7 @@ public final class WorldEngine {
     //Terminal: the world was freed, no ref can ever be taken again
     private static final int FREED_REF_COUNT = Integer.MIN_VALUE + 1;
     private volatile boolean loggedDeadRelease;
+    private final int sectionCacheSize;
     volatile long lastActiveTime = System.currentTimeMillis();//Time in millis the world was last "active" i.e. had a total ref count or active section count of != 0
 
     public WorldEngine(SectionStorage storage) {
@@ -75,12 +76,36 @@ public final class WorldEngine {
     }
 
     public WorldEngine(SectionStorage storage, @Nullable VoxyInstance instance) {
-        this.instanceIn = instance;
+        this(storage, instance, defaultSectionCacheSize());
+    }
 
-        int cacheSize = 1024;
-        if (Runtime.getRuntime().maxMemory()>=(1L<<32)-(200L<<20)) {
-            cacheSize = 2048;
-        }
+    /** Bytes of heap one cached {@link WorldSection} holds: its {@code long[32*32*32]}. */
+    public static final long SECTION_BYTES = 32L * 32L * 32L * Long.BYTES;
+
+    /**
+     * 1.47.4 (M1): idle sections kept per engine, sized from the max heap: a 64th of it, 256-2048 sections (64 MB at a
+     * 4 GB heap, 128 MB at 8 GB, 256 MB at 16 GB, 512 MB from 32 GB). Upstream kept a flat 2048 (512 MB) from about 4 GB,
+     * the largest single heap holder in RatPack 2.9 on its 8 GB heap.
+     */
+    public static int defaultSectionCacheSize() {
+        return sectionCacheSizeForHeap(Runtime.getRuntime().maxMemory());
+    }
+
+    public static int sectionCacheSizeForHeap(long maxHeapBytes) {
+        long sections = maxHeapBytes / 64L / SECTION_BYTES;
+        return (int) Math.max(256L, Math.min(2048L, sections));
+    }
+
+    /** 1.47.4 (M1): the {@code section_cache_mb} setting: 0 = {@link #defaultSectionCacheSize}, else 4 sections a MB, 64-8192. */
+    public static int sectionCacheSizeForMb(int mb) {
+        if (mb <= 0) return defaultSectionCacheSize();
+        return (int) Math.max(64L, Math.min(8192L, mb * 4L));
+    }
+
+    /** @param cacheSize idle sections kept after their last reference goes (the size of the tracker's LRU cache) */
+    public WorldEngine(SectionStorage storage, @Nullable VoxyInstance instance, int cacheSize) {
+        this.instanceIn = instance;
+        this.sectionCacheSize = cacheSize;
 
         this.storage = storage;
         try {
@@ -166,7 +191,9 @@ public final class WorldEngine {
     }
 
     public void addDebugData(List<String> debug) {
-        debug.add("ACC/SCC: " + this.sectionTracker.getLoadedCacheCount()+"/"+this.sectionTracker.getSecondaryCacheSize());//Active cache count, Secondary cache counts
+        //Active cache count, then the secondary (idle) cache: its count, its limit and the limit in MB (1.47.4)
+        debug.add("ACC/SCC: " + this.sectionTracker.getLoadedCacheCount()+"/"+this.sectionTracker.getSecondaryCacheSize()
+                + " / " + this.sectionCacheSize + " (" + (this.sectionCacheSize * SECTION_BYTES >> 20) + " MB)");
     }
 
     public int getActiveSectionCount() {

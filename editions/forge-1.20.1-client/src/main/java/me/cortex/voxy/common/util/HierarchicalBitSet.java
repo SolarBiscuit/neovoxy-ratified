@@ -90,11 +90,15 @@ public class HierarchicalBitSet {
         this.cnt++;
     }
 
-    //Returns the next free index from idx
+    //Returns the next free index from idx, or -1 when there is none at or after it
     private int findNextFree(int idx) {
         int pos;
         do {
+            //1.47.4: past the last word (a full A word, or a skip off the end) the shifts below wrapped and B/C/D were
+            // indexed out of bounds
+            if (idx < 0 || idx >= (1 << 24)) return -1;
             pos = Long.numberOfTrailingZeros((~this.A) & -(1L << (idx >> 18)));
+            if (pos == 64) return -1;
             idx = Math.max(pos << 18, idx);
 
             pos = Long.numberOfTrailingZeros((~this.B[idx >> 18]) & -(1L << ((idx >> 12) & 0x3F)));
@@ -115,8 +119,9 @@ public class HierarchicalBitSet {
 
     //TODO: FIXME: THIS IS SLOW AS SHIT
     public int allocateNextConsecutiveCounted(int count) {
-        if (count > 64) {
-            throw new IllegalStateException("Count to large for current implementation which has fastpath");
+        //1.47.4: count 64 made the mask (1L<<64)-1 == 0, which matched any run
+        if (count <= 0 || count > 64) {
+            throw new IllegalArgumentException("Count out of range [1, 64]: " + count);
         }
         if (this.A==-1) {
             return -1;
@@ -124,7 +129,7 @@ public class HierarchicalBitSet {
         if (this.cnt+count>=this.limit) {
             return -2;//Limit reached
         }
-        long chkMsk = ((1L<<count)-1);
+        long chkMsk = count == 64 ? -1L : ((1L<<count)-1);
         int i = this.findNextFree(0);
         while (true) {
             //The scan is ascending: once a candidate run would cross the limit there is no valid run left. Without this

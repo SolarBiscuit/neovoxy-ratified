@@ -178,8 +178,24 @@ tasks.register('verifyCulling', JavaExec) {
     mainClass = 'me.cortex.voxy.client.compat.distant.CullingVerification'
 }
 
+// 1.47.4: the audit fixes that a plain JVM can check (no Forge, no GL)
+[
+    verifySectionCacheSize: ['me.cortex.voxy.common.world.SectionCacheSizeVerification', 'Verifies the idle section cache sizes from the heap and section_cache_mb'],
+    verifyBitSetAndArena  : ['me.cortex.voxy.common.util.BitSetAndArenaVerification', 'Verifies the node id bit set and arena bounds'],
+    verifyExtGlsl         : ['me.cortex.voxy.client.api.ext.ExtGlslVerification', 'Verifies uniform blocks in comments are not kept alive'],
+].each { name, spec ->
+    tasks.register(name, JavaExec) {
+        group = 'verification'
+        description = spec[1]
+        dependsOn tasks.named('verificationClasses')
+        classpath = sourceSets.verification.runtimeClasspath
+        mainClass = spec[0]
+    }
+}
+
 tasks.named('check') {
-    dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling')
+    dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
+            tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl')
 }
 
 tasks.withType(JavaCompile).configureEach {

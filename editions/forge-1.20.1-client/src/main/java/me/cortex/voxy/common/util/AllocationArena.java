@@ -60,7 +60,7 @@ public class AllocationArena {
     }*/
 
     public long alloc(int size) {//TODO: add alignment support
-        if (size == 0) throw new IllegalArgumentException();
+        if (size <= 0 || size > SIZE_MSK) throw new IllegalArgumentException("Allocation size out of range: " + size);//1.47.4: was only 0
         //This is stupid, iterator is not inclusive
         var iter = this.FREE.iterator(((long) size << ADDR_BITS)-1);
         if (!iter.hasNext()) {//No free space for allocation

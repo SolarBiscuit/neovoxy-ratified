@@ -99,7 +99,9 @@ public class MixinRenderSectionManager {
         }
     }*/
 
-    @Unique private long cachedChunkPos = -1;
+    //1.47.4: a flag, not a sentinel: ChunkPos.asLong(-1, -1) is -1, so chunk (-1,-1) asked first read status 0
+    @Unique private boolean cachedChunkValid;
+    @Unique private long cachedChunkPos;
     @Unique private int cachedChunkStatus;
     @Unique private int bottomSectionY;
 
@@ -164,7 +166,8 @@ public class MixinRenderSectionManager {
             //in theory the cache value could be wrong but is so soso unlikely and at worst means we either duplicate ingest a chunk
             // which... could be bad ;-; or we dont ingest atall which is ok!
             long key = ChunkPos.asLong(x, z);
-            if (key != this.cachedChunkPos) {
+            if (!this.cachedChunkValid || key != this.cachedChunkPos) {
+                this.cachedChunkValid = true;
                 this.cachedChunkPos = key;
                 this.cachedChunkStatus = tracker.getOrDefault(key, 0);
             }

@@ -34,7 +34,9 @@ public class MixinClientChunkCache implements ICheekyClientChunkCache {
     @Override
     public @Nullable LevelChunk voxy$cheekyGetChunk(int x, int z) {
         //This doesnt do the in range check stuff, it just gets the chunk at all costs
-        var chunk = this.storage.getChunk(this.storage.getIndex(x, z));
+        //1.47.4: one read of the volatile field; updateViewRadius can swap it between getIndex and getChunk
+        var storage = this.storage;
+        var chunk = storage.getChunk(storage.getIndex(x, z));
         if (chunk == null) {
             return null;
         }

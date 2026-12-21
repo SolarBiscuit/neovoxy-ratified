@@ -39,6 +39,7 @@ public class ClientSessionEvents {
         if (levelRenderer instanceof me.cortex.voxy.client.core.IGetVoxyRenderSystem holder) {
             holder.voxy$shutdownRenderer();
         }
+        me.cortex.voxy.client.api.ext.LodShaderExtensions.onSessionEnd();
         VoxyCommon.shutdownInstance();
     }
 }

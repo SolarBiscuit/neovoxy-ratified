@@ -444,6 +444,20 @@ public abstract class VoxyConfigScreenPages {
                         .setImpact(OptionImpact.MEDIUM)
                         .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
                         .build())
+                //1.47.4 (M1): heap for idle LOD sections; applies when a world opens
+                .add(OptionImpl.createBuilder(int.class, storage)
+                        .setName(Component.translatable("voxy.config.sectionCache"))
+                        .setTooltip(Component.translatable("voxy.config.sectionCache.tooltip",
+                                Long.toString(me.cortex.voxy.common.world.WorldEngine.defaultSectionCacheSize()
+                                        * me.cortex.voxy.common.world.WorldEngine.SECTION_BYTES >> 20)))
+                        .setControl(option -> new SliderControl(option, 0, SECTION_CACHE_STEPS_MB.length - 1, 1,
+                                value -> value == 0
+                                        ? Component.translatable("voxy.config.lodMemory.auto")
+                                        : Component.literal(SECTION_CACHE_STEPS_MB[value] + " MB")))
+                        .setBinding((s, value) -> s.sectionCacheMb = SECTION_CACHE_STEPS_MB[value],
+                                s -> budgetStepIndex(SECTION_CACHE_STEPS_MB, s.sectionCacheMb))
+                        .setImpact(OptionImpact.LOW)
+                        .build())
                 .build());
 
         groups.add(OptionGroup.createBuilder()
@@ -712,6 +726,9 @@ public abstract class VoxyConfigScreenPages {
                 ? Component.translatable("voxy.config.compat.lodDistance")
                 : Component.literal(Integer.toString(value));
     }
+
+    //0 = automatic; 512 MB is the 2048 sections of NeoVoxy 1.47.3 and upstream
+    private static final int[] SECTION_CACHE_STEPS_MB = {0, 32, 64, 128, 256, 512, 1024};
 
     private static int budgetStepIndex(int[] steps, int mb) {
         if (mb <= 0 || steps.length < 2) return 0;

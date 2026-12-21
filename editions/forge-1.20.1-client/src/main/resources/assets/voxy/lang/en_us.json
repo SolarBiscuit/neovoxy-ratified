@@ -201,5 +201,7 @@
   "voxy.config.preset.2": "Standard",
   "voxy.config.lodMemory": "LOD memory budget",
   "voxy.config.lodMemory.tooltip": "VRAM reserved for LOD geometry. Auto sizes it from your GPU: about 640MB on 4GB cards and integrated GPUs, 1GB on 6GB, 1.5GB on 8GB, and the previous sizing above that, always leaving headroom for textures and shaders. Lower it if the game stutters from VRAM pressure; raise it if distant LODs keep unloading and reloading. Larger values are only offered up to what this GPU can hold (max %s MB here; NeoVoxy addresses at most 4GB of LOD geometry). Applies when the renderer reloads.",
-  "voxy.config.lodMemory.auto": "Auto"
+  "voxy.config.lodMemory.auto": "Auto",
+  "voxy.config.sectionCache": "Idle LOD section cache",
+  "voxy.config.sectionCache.tooltip": "Heap kept for LOD sections nothing uses right now, so flying back over an area does not read them from disk again. Auto uses a 64th of the Java heap (%s MB here; 128 MB on an 8 GB heap). 512 MB matches NeoVoxy 1.47.3 and earlier. Each open world or dimension has its own cache. Applies when a world opens."
 }

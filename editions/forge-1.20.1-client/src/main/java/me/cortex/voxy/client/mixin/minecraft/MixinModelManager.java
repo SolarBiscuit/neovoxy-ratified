@@ -27,5 +27,11 @@ public class MixinModelManager {
         } catch (Throwable t) {
             Logger.error("Failed to stop the Voxy renderer before the model reload", t);
         }
+        //1.47.4: the distant bogey meshes hold UVs into the atlas this reload replaces
+        try {
+            me.cortex.voxy.client.compat.create.DistantBogeyMeshes.clear();
+        } catch (Throwable t) {
+            Logger.error("Failed to clear the distant bogey meshes before the model reload", t);
+        }
     }
 }

@@ -485,7 +485,9 @@ public class WorldImporter implements IDataImporter {
                                     if (decompressedData == null) {
                                         Logger.error("Error decompressing chunk data");
                                     } else {
-                                        var nbt = NbtIo.read(decompressedData);
+                                        //1.47.4: a byte budget (NbtIo.read(DataInput) has none); 64 MiB leaves room for
+                                        // modded chunks with large block entity data
+                                        var nbt = NbtIo.read(decompressedData, new net.minecraft.nbt.NbtAccounter(64L << 20));
                                         processed = this.importChunkNBT(nbt, x, z);
                                     }
                                 }

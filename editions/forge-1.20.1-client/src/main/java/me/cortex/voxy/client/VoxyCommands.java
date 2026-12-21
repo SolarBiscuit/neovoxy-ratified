@@ -697,8 +697,9 @@ public class VoxyCommands {
             str = "";
         }
 
-        try {
-            var worlds = Files.list(dir).toList();
+        //1.47.4: the directory stream is closed (it leaked one OS handle per tab completion)
+        try (var listing = Files.list(dir)) {
+            var worlds = listing.toList();
             for (var world : worlds) {
                 if (!world.toFile().isDirectory()) {
                     continue;

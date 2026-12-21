@@ -125,8 +125,11 @@ public abstract class VoxyInstance {
         }
         if (world == null) {//If the cached world is null, try get from the active worlds
             long stamp = this.activeWorldLock.readLock();
-            world = this.activeWorlds.get(identifier);
-            this.activeWorldLock.unlockRead(stamp);
+            try {
+                world = this.activeWorlds.get(identifier);
+            } finally {
+                this.activeWorldLock.unlockRead(stamp);
+            }
             if (world != null) {//Setup cache
                 identifier.cachedEngineObject = new WeakReference<>(world);
             }
@@ -181,6 +184,11 @@ public abstract class VoxyInstance {
 
     protected abstract SectionStorage createStorage(WorldIdentifier identifier);
 
+    /** 1.47.4 (M1): idle sections each new world engine keeps; read when an engine opens. */
+    protected int sectionCacheSize() {
+        return WorldEngine.defaultSectionCacheSize();
+    }
+
     private WorldEngine createWorld(WorldIdentifier identifier) {
         if (!this.isRunning) {
             throw new IllegalStateException("Cannot create world while not running");
@@ -189,23 +197,32 @@ public abstract class VoxyInstance {
             throw new IllegalStateException("Existing world with identifier");
         }
         Logger.info("Creating new world engine: " + identifier.getLongHash() + "@" + System.identityHashCode(this));
-        var world = new WorldEngine(this.createStorage(identifier), this);
+        int cacheSize = this.sectionCacheSize();
+        var world = new WorldEngine(this.createStorage(identifier), this, cacheSize);
         world.setSaveCallback(this.savingService::enqueueSave);
         this.activeWorlds.put(identifier, world);
+        //1.47.4 (M1): each engine has its own idle cache, so the worst case is this many times the limit
+        Logger.info("Idle section cache: " + cacheSize + " sections (" + (cacheSize * WorldEngine.SECTION_BYTES >> 20)
+                + " MB) per world engine; " + this.activeWorlds.size() + " engine(s) open");
         return world;
     }
 
     public void cleanIdle() {
         List<WorldIdentifier> idleWorlds = null;
         {
+            //1.47.4: unlock in finally; a throw here (isWorldIdle) left the read lock held, and every later writeLock (world
+            // creation, idle cleanup) waited for it forever
             long stamp = this.activeWorldLock.readLock();
-            for (var pair : this.activeWorlds.entrySet()) {
-                if (pair.getValue().isWorldIdle()) {
-                    if (idleWorlds == null) idleWorlds = new ArrayList<>();
-                    idleWorlds.add(pair.getKey());
+            try {
+                for (var pair : this.activeWorlds.entrySet()) {
+                    if (pair.getValue().isWorldIdle()) {
+                        if (idleWorlds == null) idleWorlds = new ArrayList<>();
+                        idleWorlds.add(pair.getKey());
+                    }
                 }
+            } finally {
+                this.activeWorldLock.unlockRead(stamp);
             }
-            this.activeWorldLock.unlockRead(stamp);
         }
 
         if (idleWorlds != null) {

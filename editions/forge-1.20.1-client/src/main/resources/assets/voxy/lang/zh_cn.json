@@ -219,5 +219,7 @@
   "voxy.config.preset.2": "标准",
   "voxy.config.lodMemory": "LOD 显存预算",
   "voxy.config.lodMemory.tooltip": "为 LOD 几何体保留的显存。自动 会按显卡设置：4GB 显卡和集成显卡约 640MB，6GB 约 1GB，8GB 约 1.5GB，更大显卡保持原有大小，并始终为纹理和光影留出余量。若因显存压力卡顿可调低；若远处 LOD 反复卸载重载可调高。只提供本显卡能容纳的数值（此处最大 %s MB；NeoVoxy 最多寻址 4GB LOD 几何体）。渲染器重新加载后生效。",
-  "voxy.config.lodMemory.auto": "自动"
+  "voxy.config.lodMemory.auto": "自动",
+  "voxy.config.sectionCache": "空闲 LOD 区块缓存",
+  "voxy.config.sectionCache.tooltip": "为当前未使用的 LOD 区块保留的堆内存，再次飞过同一区域时无需从磁盘重新读取。自动 使用 Java 堆的 1/64（此处 %s MB；8 GB 堆为 128 MB）。512 MB 与 NeoVoxy 1.47.3 及更早版本相同。每个已打开的世界或维度各有一份缓存。打开世界时生效。"
 }

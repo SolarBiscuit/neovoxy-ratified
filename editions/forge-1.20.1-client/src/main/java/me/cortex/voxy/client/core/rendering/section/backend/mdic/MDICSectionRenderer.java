@@ -396,8 +396,11 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         this.pipeline.setupAndBindTranslucent(viewport);
         this.bindRenderingBuffers(viewport);
         me.cortex.voxy.client.compat.environmentalwater.EnvironmentalWaterCompat.bindAtlas();
+        //1.47.4: copy the opaque depth once a frame. extensionOpaqueDepthTexture() is a full-screen glCopyImageSubData, and
+        // the rebind after beforeLodDraw below called it a second time
+        int opaqueDepthTex = this.extensionOpaqueDepth ? this.pipeline.extensionOpaqueDepthTexture() : 0;
         if (this.extensionOpaqueDepth) {
-            glBindTextureUnit(EXT_OPAQUE_DEPTH_UNIT, this.pipeline.extensionOpaqueDepthTexture());
+            glBindTextureUnit(EXT_OPAQUE_DEPTH_UNIT, opaqueDepthTex);
         }
         if (this.extensionsCompiled) {
             LodShaderExtensions.beforeLodDraw(true);
@@ -406,7 +409,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
             this.bindRenderingBuffers(viewport);
             me.cortex.voxy.client.compat.environmentalwater.EnvironmentalWaterCompat.bindAtlas();
             if (this.extensionOpaqueDepth) {
-                glBindTextureUnit(EXT_OPAQUE_DEPTH_UNIT, this.pipeline.extensionOpaqueDepthTexture());
+                glBindTextureUnit(EXT_OPAQUE_DEPTH_UNIT, opaqueDepthTex);
             }
         }
 

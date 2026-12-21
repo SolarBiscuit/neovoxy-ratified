@@ -65,6 +65,11 @@ public class VoxyClientInstance extends VoxyInstance {
     }
 
     @Override
+    protected int sectionCacheSize() {
+        return me.cortex.voxy.common.world.WorldEngine.sectionCacheSizeForMb(VoxyConfig.CONFIG.sectionCacheMb);
+    }
+
+    @Override
     protected SectionStorage createStorage(WorldIdentifier identifier) {
         var ctx = new ConfigBuildCtx();
         ctx.setProperty(ConfigBuildCtx.BASE_SAVE_PATH, this.basePath.toString());
