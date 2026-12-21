@@ -53,3 +53,6 @@ __pycache__/
 /init.gradle
 /README_EN.md
 /Changelog&更新日志.txt
+
+# Local-only notes, tools and source dumps (untracked 2026-12-16; kept on disk)
+/neovoxy_*.txt

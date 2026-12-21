@@ -56,7 +56,9 @@ public interface LodShaderExtension {
      * API 3 ({@link LodShaderExtensions#CAP_SECTION_EMITTERS}, with {@link LodShaderExtensions#REQUIRE_SECTION_EMITTERS}
      * in {@link #requires()}): a word for a block state whose voxels {@link #sectionEmitters} should report, or 0 for
      * none (for example the light level and colour of a light-emitting block, at most 31 bits). Called on mesh build
-     * threads, once per block state per world: pure, cheap and thread-safe.
+     * threads, once per block state per world: pure, cheap and thread-safe. 1.47.3: and once more after each
+     * {@link LodShaderExtensions#requestRendererRebuild} or {@link LodShaderExtensions#requestSectionRemesh} (by any
+     * extension), so an answer that changed (a colour known only later) reaches the sections reported after it.
      */
     default int emitterWordFor(BlockState state) {
         return 0;

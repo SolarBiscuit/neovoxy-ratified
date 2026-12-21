@@ -39,6 +39,9 @@ import java.util.regex.Pattern;
  * the LOD distance ({@link #lodFarDistance()}, {@link #CAP_FAR_DISTANCE}), and units 8-15 for extensions (14 and 15
  * were already free).
  * <p>
+ * API 6 (NeoVoxy 1.47.2) adds, again without changing anything before it: {@link #requestSectionRemesh}, which makes
+ * every loaded LOD section mesh (and so report its columns and emitters) again without tearing the renderer down.
+ * <p>
  * Failure isolation (1.45.1): every call into an extension is guarded. An extension that throws is logged once per
  * method and disabled after {@value #MAX_FAILURES} failures; one whose LOD shader code does not compile on its own is
  * disabled alone; the others keep running. {@code /voxy debug ext} lists disabled extensions with the reason.
@@ -54,7 +57,7 @@ import java.util.regex.Pattern;
  * the whole process for a GL call on a thread without a context: the game closed with no crash report on join.)
  */
 public final class LodShaderExtensions {
-    public static final int API_VERSION = 5;
+    public static final int API_VERSION = 6;
 
     /** The translucent pass gets {@code f.sceneDepth}: linear depth of the opaque LOD terrain behind the fragment. */
     public static final int REQUIRE_OPAQUE_DEPTH = 1;
@@ -414,8 +417,38 @@ public final class LodShaderExtensions {
                 return;
             }
             Logger.info("Rebuilding the LOD renderer: " + reason);
+            forgetEmitterWords();
             holder.voxy$shutdownRenderer();
             holder.voxy$createRenderer();
+        });
+    }
+
+    /**
+     * API 6 (1.47.2): meshes every loaded LOD section again in place, for an extension that turned on
+     * {@link #REQUIRE_SECTION_COLUMNS} or {@link #REQUIRE_SECTION_EMITTERS} after those sections were built (so they never
+     * reported). The extensions' build-time answers are read again first, so the mesh threads see the new flags; the
+     * renderer, its GPU geometry, shaders and baked models stay, and the old meshes are drawn until the new ones land.
+     * {@link #requestRendererRebuild} throws all of that away, and the mesh and ingest threads still offering work to
+     * the old renderer while it shuts down race it. Shader code is not recompiled and models are not baked again: use
+     * {@link #requestShaderRebuild} or {@link #requestRendererRebuild} when GLSL, a pipeline flag or
+     * {@link LodShaderExtension#materialBitsFor} answers changed. Deferred to the render thread's next task run; does
+     * nothing without a level or a renderer (the next renderer reads the flags when it is built).
+     */
+    public static void requestSectionRemesh(String reason) {
+        dirty = true;
+        Minecraft minecraft = Minecraft.getInstance();
+        minecraft.execute(() -> {
+            if (minecraft.level == null || !VoxyConfig.CONFIG.isRenderingEnabled()) {
+                return;
+            }
+            var renderSystem = IGetVoxyRenderSystem.getNullable();
+            if (renderSystem == null) {
+                return;
+            }
+            snapshot();//Publish the new flags before any section is queued
+            forgetEmitterWords();
+            int count = renderSystem.debugRemeshAll();
+            Logger.info("Remeshing " + count + " LOD sections in place: " + reason);
         });
     }
 
@@ -576,6 +609,17 @@ public final class LodShaderExtensions {
     }
 
     private static final java.util.Map<Entry, EmitterTable> EMITTER_TABLES = new ConcurrentHashMap<>();
+
+    /**
+     * 1.47.3: the emitter words are asked again from the next section built. They were kept for the whole world, so a
+     * word an extension gave before it knew the block (Lumis answers neutral until the render thread has coloured a
+     * state) stayed in every later report, and the rebuild that extension asked for to correct it changed nothing.
+     * A mesh thread still holding the old table finishes its section with it; that section is queued again by the
+     * remesh or rebuild that called this.
+     */
+    private static void forgetEmitterWords() {
+        EMITTER_TABLES.clear();
+    }
     private static final ThreadLocal<long[]> EMITTER_BUFFER = ThreadLocal.withInitial(() -> new long[MAX_SECTION_EMITTERS]);
 
     /** Some extension wants {@link LodShaderExtension#sectionEmitters} (mesh build threads). */

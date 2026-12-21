@@ -30,12 +30,24 @@ public class Service {
         this.executor = new PerThreadContextExecutor(ctxSupplier, e->sm.handleException(this, e));
     }
 
+    //1.47.2: jobs offered while the service was stopping, and whether a late offer was already reported
+    private final java.util.concurrent.atomic.AtomicInteger refused = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean refusedAfterDeathLogged = false;
+
     //Returns true if the job was submitted, false if the service is stopping (the job will never run,
     // so the caller is responsible for undoing/cleaning up whatever it queued for the job)
+    //1.47.2: a refusal while the service shuts down is the expected race (mesh and ingest threads keep offering work
+    // until the renderer that owns the service is gone; every caller rolls its job back) and is counted for one INFO
+    // line from shutdown(). It logged an ERROR per call before: 10 lines at each renderer rebuild in RatPack 2.9.
+    // An offer after shutdown() has finished still warns, once per service: something kept a stale reference
     public boolean execute() {
         synchronized (this.stateLock) {
             if (this.isStopping) {
-                Logger.error("Tried executing on a dead service");
+                this.refused.incrementAndGet();
+                if (!this.isLive && !this.refusedAfterDeathLogged) {
+                    this.refusedAfterDeathLogged = true;
+                    Logger.warn("Tried executing on a dead service (" + this.name + "); further offers to it are dropped silently");
+                }
                 return false;
             }
             //Count before publishing the permit: a worker may take the permit and decrement the count immediately
@@ -129,6 +141,10 @@ public class Service {
             remaining = this.tasks.drainPermits();//Drain the remaining tasks to 0
             this.isLive = false;//Mark the service as dead
             this.sm.remJobs(remaining);
+        }
+        int refusedJobs = this.refused.get();
+        if (refusedJobs != 0) {
+            Logger.info(this.name + ": " + refusedJobs + " job(s) offered while it shut down were not queued (expected while the LOD renderer is rebuilt or the world is left)");
         }
         return remaining;
     }
