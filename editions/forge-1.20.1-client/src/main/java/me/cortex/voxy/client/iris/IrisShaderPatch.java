@@ -14,6 +14,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -292,8 +293,44 @@ public class IrisShaderPatch {
         return this.patchData.taaOffset;// == null?"{return vec2(0.0);}":this.patchData.taaOffset;
     }
 
+    /** Supplied by VoxyUniforms.addUniforms while impersonating Distant Horizons. */
+    private static final String[] DH_UNIFORMS = {"dhNearPlane", "dhFarPlane", "dhRenderDistance", "dhProjection",
+            "dhProjectionInverse", "dhPreviousProjection"};
+    private String[] dhUniformList;
+
+    /**
+     * The uniforms the LOD programs get in their uniform block: the patch's own list, plus (1.47.7) while impersonating
+     * Distant Horizons the dh* uniforms its code uses but neither lists nor declares. DISTANT_HORIZONS is defined then,
+     * so a pack's DH branches compile into the LOD patch (Solas 3.7's raytracer.glsl reads dhProjectionInverse), and
+     * they failed with "undefined variable" while dhDepthTex1 was already supplied.
+     */
     public String[] getUniformList() {
-        return this.patchData.uniforms;
+        if (!impersonateDistantHorizons()) {
+            return this.patchData.uniforms;
+        }
+        if (this.dhUniformList == null) {
+            this.dhUniformList = withDhUniforms(this.patchData.uniforms, this.patchData.opaquePatchData,
+                    this.patchData.translucentPatchData);
+        }
+        return this.dhUniformList;
+    }
+
+    static String[] withDhUniforms(String[] listed, String... sources) {
+        List<String> out = new ArrayList<>(List.of(listed));
+        for (String name : DH_UNIFORMS) {
+            if (out.contains(name)) continue;
+            var used = java.util.regex.Pattern.compile("\\b" + name + "\\b");
+            var declared = java.util.regex.Pattern.compile("\\buniform\\s+\\w+\\s+" + name + "\\s*[;\\[]");
+            boolean isUsed = false;
+            boolean isDeclared = false;
+            for (String src : sources) {
+                if (src == null) continue;
+                isUsed |= used.matcher(src).find();
+                isDeclared |= declared.matcher(src).find();
+            }
+            if (isUsed && !isDeclared) out.add(name);
+        }
+        return out.size() == listed.length ? listed : out.toArray(new String[0]);
     }
 
     public static void beginUniformRetention(IrisShaderPatch patch) {

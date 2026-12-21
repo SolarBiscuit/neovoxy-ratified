@@ -71,7 +71,7 @@ public abstract class VoxyClient {
                     net.minecraftforge.event.TagsUpdatedEvent.class, event -> me.cortex.voxy.client.config.LodBlockBlacklist.invalidate());
             net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(me.cortex.voxy.client.distantgen.DistantLodGenerator.INSTANCE);
             net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(me.cortex.voxy.client.distantgen.DistantGenerationHud.INSTANCE);
-            if (isClassAvailable("xaero.map.WorldMapSession")) {
+            if (isXaeroWorldMapPresent()) {
                 net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(me.cortex.voxy.client.compat.xaero.XaeroWorldMapSync.INSTANCE);
                 net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(me.cortex.voxy.client.compat.xaero.XaeroLodMapWriter.INSTANCE);
             }
@@ -114,6 +114,16 @@ public abstract class VoxyClient {
 
     public static int getOcclusionDebugState() {
         return 0;
+    }
+
+    private static Boolean xaeroWorldMap;
+
+    /** Xaero's World Map is installed (the map sync and its LOD writer are registered). */
+    public static boolean isXaeroWorldMapPresent() {
+        if (xaeroWorldMap == null) {
+            xaeroWorldMap = isClassAvailable("xaero.map.WorldMapSession");
+        }
+        return xaeroWorldMap;
     }
 
     private static boolean isClassAvailable(String name) {

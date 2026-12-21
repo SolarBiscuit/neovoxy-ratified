@@ -477,6 +477,23 @@ public final class XaeroLodMapWriter {
         }
     }
 
+    /**
+     * 1.47.7: the session end (ClientSessionEvents) closes the writer before the instance shuts down. Quitting from a
+     * world reached the shutdown with no client tick in between, so the scanner still held the world and the instance
+     * logged "Not all worlds shutdown" on every quit with sync on. Waits up to 2 s for the scanner to leave.
+     */
+    public void onSessionEnd() {
+        Session s = this.session;
+        this.closeSession();
+        if (s != null && s.scanner != Thread.currentThread()) {
+            try {
+                s.scanner.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     private void closeSession() {
         if (this.session != null) {
             this.session.stop();

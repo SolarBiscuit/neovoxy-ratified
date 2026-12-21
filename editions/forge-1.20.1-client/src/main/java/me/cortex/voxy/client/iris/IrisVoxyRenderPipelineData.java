@@ -396,7 +396,10 @@ public class IrisVoxyRenderPipelineData {
                 for (int i = 0; i < names.length; i++) {
                     if (names[i].equals(name)) {
                         if (!seenUniforms.add(name)) {
-                            throw new IllegalArgumentException("Already added uniform: " + name);
+                            //1.47.7: the first writer wins. VoxyUniforms (injected at the head of addNonDynamicUniforms)
+                            // supplies the impersonated dh* matrices before Oculus 1.8.0's own addDHMatrix; once a patch
+                            // gets them in its block the second add threw and Oculus disabled shaders (Solas 3.7)
+                            return;
                         }
                         uniforms.add(new UniformWritingHolder(name, type, supplier));
                         break;
@@ -577,6 +580,7 @@ public class IrisVoxyRenderPipelineData {
         Set<String> samplerNameSet = new LinkedHashSet<>(samplerDataSet.keySet());
         if (samplerNameSet.isEmpty()) return null;
         Set<TextureWSampler> samplerSet = new LinkedHashSet<>();
+        Set<String> addedSamplerNames = new HashSet<>();
 
         //Built up the external samplers list
         Map<String, IntSupplier> externalTextures = new HashMap<>();
@@ -617,7 +621,13 @@ public class IrisVoxyRenderPipelineData {
             @Override
             public boolean addDynamicSampler(TextureType type, IntSupplier texture, ValueUpdateNotifier notifier, GlSampler sampler, String... names) {
                 if (!this.hasSampler(names)) return false;
-                samplerSet.add(new TextureWSampler(this.name(names), texture, sampler!=null?sampler.getId():-1));
+                //1.47.7: every alias the patch asks for, not only the first (VoxySamplers registers one depth texture as
+                // vxDepthTexOpaque and dhDepthTex1; Solas 3.7 samples both). The first registration of a name wins.
+                for (String name : names) {
+                    if (samplerNameSet.contains(name) && addedSamplerNames.add(name)) {
+                        samplerSet.add(new TextureWSampler(name, texture, sampler!=null?sampler.getId():-1));
+                    }
+                }
                 return true;
             }
 
@@ -625,6 +635,7 @@ public class IrisVoxyRenderPipelineData {
             public void addExternalSampler(int texture, String... names) {
                 if (!this.hasSampler(names)) return;
                 var name = this.name(names);
+                if (!addedSamplerNames.add(name)) return;
                 var ex = externalTextures.get(name);
                 if (ex != null) {
                     samplerSet.add(new TextureWSampler(name, ex, 0));//unbind any sampler and use the externalTextureSupplier
@@ -668,11 +679,21 @@ public class IrisVoxyRenderPipelineData {
         }
 
 
+        Set<String> invalidWarned = new HashSet<>();
         IntConsumer bindingFunction = base->{
             for (int j = 0; j < samplers.length; j++) {
                 int unit = j+base;
                 var ts = samplers[j];
-                glBindTextureUnit(unit, ts.texture.getAsInt());
+                int texture = ts.texture.getAsInt();
+                //1.47.7: a name that is not a texture object (deleted, or generated and never bound) made every frame
+                // log GL_INVALID_OPERATION and left the unit's previous texture bound (MakeUp 9.5e, Solas 3.7)
+                if (texture != 0 && !org.lwjgl.opengl.GL11.glIsTexture(texture)) {
+                    if (invalidWarned.add(ts.name)) {
+                        Logger.warn("LOD sampler '" + ts.name + "' has no texture (GL name " + texture + "), bound as empty");
+                    }
+                    texture = 0;
+                }
+                glBindTextureUnit(unit, texture);
                 int sampler = ts.sampler;
                 if (sampler != -1) {
                     glBindSampler(unit, sampler);

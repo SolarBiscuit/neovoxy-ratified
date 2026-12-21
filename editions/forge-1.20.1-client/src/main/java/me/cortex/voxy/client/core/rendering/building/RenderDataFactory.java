@@ -61,7 +61,6 @@ public class RenderDataFactory {
     private final int[] quadCounters = new int[8];
     //Largest count that fits the 16 bit per-bucket count fields of the section metadata
     private static final int MAX_QUADS_PER_BUCKET = (1<<16)-1;
-    private static final int MAX_TRANSLUCENT_QUADS = 16380;//SharedIndexBuffer quad count
     private int droppedQuads = 0;
     //QuadCensus (/voxy debug census): this section's quads by kind, committed only when meshing succeeds
     private long censusDark, censusTranslucent, censusDoubleSided;
@@ -176,8 +175,9 @@ public class RenderDataFactory {
             int bufferIdx = type+(type==2?face:0);//Translucent, double side, directional
             //Each bucket's count is packed into a 16 bit field of the section metadata and its staging region holds
             // 1<<16 quads, so drop anything past that instead of overflowing into the next bucket
-            //Translucent sections are drawn with a single command, which the 16380-quad shared index buffer limits
-            if (RenderDataFactory.this.quadCounters[bufferIdx] >= (bufferIdx == 0 ? MAX_TRANSLUCENT_QUADS : MAX_QUADS_PER_BUCKET)) {
+            //1.47.7: translucent buckets get the same limit; buildtranslucents.comp splits them into QUAD_CHUNK commands
+            // since 1.47.5 (H1), so the old 16380 cap (one command per section) only threw the rest of the bucket away
+            if (RenderDataFactory.this.quadCounters[bufferIdx] >= MAX_QUADS_PER_BUCKET) {
                 RenderDataFactory.this.droppedQuads++;
                 return;
             }

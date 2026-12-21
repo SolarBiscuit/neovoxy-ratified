@@ -40,6 +40,10 @@ public class ClientSessionEvents {
             holder.voxy$shutdownRenderer();
         }
         me.cortex.voxy.client.api.ext.LodShaderExtensions.onSessionEnd();
+        if (VoxyClient.isXaeroWorldMapPresent()) {
+            //1.47.7: before the instance goes, so its scanner no longer holds the world (see onSessionEnd)
+            me.cortex.voxy.client.compat.xaero.XaeroLodMapWriter.INSTANCE.onSessionEnd();
+        }
         ChunkLeaveIngest.clear();//1.47.6: it held the last ClientLevel (the whole world) until the next session
         VoxyCommon.shutdownInstance();
     }
