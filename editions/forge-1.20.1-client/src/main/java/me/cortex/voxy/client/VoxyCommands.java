@@ -79,6 +79,9 @@ public class VoxyCommands {
                 .executes(VoxyCommands::debugDumpAtlas))
             .then(LiteralArgumentBuilder.<CommandSourceStack>literal("bathymetry")
                 .executes(ctx -> debugBathymetry()))
+            .then(LiteralArgumentBuilder.<CommandSourceStack>literal("mipper").then(LiteralArgumentBuilder.<CommandSourceStack>literal("shoreline")
+                .then(LiteralArgumentBuilder.<CommandSourceStack>literal("on").executes(ctx -> setShorelineFix(true)))
+                .then(LiteralArgumentBuilder.<CommandSourceStack>literal("off").executes(ctx -> setShorelineFix(false)))))
             //Vanilla-to-LOD handoff diagnostics (docs/LOD-HANDOFF-PLAN-1.20.1.md)
             .then(LiteralArgumentBuilder.<CommandSourceStack>literal("view")
                 .executes(ctx -> debugView(null))
@@ -546,6 +549,13 @@ public class VoxyCommands {
             return 1;
         }
         me.cortex.voxy.client.diag.DiagSuite.start(settleSeconds);
+        return 0;
+    }
+
+    private static int setShorelineFix(boolean on) {
+        me.cortex.voxy.common.world.other.Mipper.shorelineFix = on;
+        Minecraft.getInstance().gui.getChat().addMessage(Component.literal("Voxy mipper shoreline fix " + (on ? "on" : "off")
+                + " (newly built LODs only, not saved; /voxy debug remesh does not rebuild LOD data)"));
         return 0;
     }
 

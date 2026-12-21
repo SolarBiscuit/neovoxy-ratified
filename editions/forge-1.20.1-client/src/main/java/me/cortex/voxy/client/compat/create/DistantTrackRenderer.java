@@ -433,8 +433,7 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
             }
         } catch (Throwable t) {
             Logger.error("Distant curved track bake failed at " + anchor, t);
-            DistantMesh partial = builder.build();
-            if (partial != null) partial.free();
+            builder.discard();//1.47.6: freed without uploading a partial mesh to the GPU first
             return;
         }
         DistantMesh mesh = builder.build();

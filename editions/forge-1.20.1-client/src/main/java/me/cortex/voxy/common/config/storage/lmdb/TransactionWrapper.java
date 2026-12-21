@@ -34,7 +34,8 @@ public class TransactionWrapper {
 
     public TransactionWrapper del(ByteBuffer key) {
         try (var stack = stackPush()) {
-            E(mdb_del(this.transaction, this.dbi, MDBVal.malloc(stack).mv_data(key), null));
+            int rc = mdb_del(this.transaction, this.dbi, MDBVal.malloc(stack).mv_data(key), null);
+            if (rc != MDB_NOTFOUND) E(rc);//1.47.6: deleting a missing key is not an error
             return this;
         }
     }

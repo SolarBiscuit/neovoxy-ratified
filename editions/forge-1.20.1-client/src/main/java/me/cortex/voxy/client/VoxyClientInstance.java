@@ -127,7 +127,7 @@ public class VoxyClientInstance extends VoxyInstance {
                     if (Minecraft.getInstance().isConnectedToRealms()) {
                         basePath = basePath.resolve("realms");
                     } else {
-                        basePath = basePath.resolve(info.ip.replace(":", "_"));
+                        basePath = ServerFolderName.resolve(basePath, info.ip);//1.47.6: same names, sanitised (H20)
                     }
                 }
             }

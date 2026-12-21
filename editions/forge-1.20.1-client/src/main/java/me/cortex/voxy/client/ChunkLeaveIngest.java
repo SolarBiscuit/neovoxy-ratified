@@ -55,6 +55,11 @@ public final class ChunkLeaveIngest {
         }
     }
 
+    public static void clear() {
+        INGESTED.clear();
+        ingestedLevel = null;
+    }
+
     /** True (and forgotten) if the chunk at this position was already ingested when it left the cache. */
     public static boolean consume(ClientLevel level, long chunkPos) {
         if (ingestedLevel != level) return false;

@@ -32,6 +32,7 @@ public class MixinChunkJobQueue {
     private void voxy$injectAtShutdown(CallbackInfoReturnable ci) {
         if (this.voxy$semaphoreBlock != null) {
             this.voxy$semaphoreBlock.free();
+            this.voxy$semaphoreBlock = null;//1.47.6: a second shutdown freed it twice
         }
     }
 }

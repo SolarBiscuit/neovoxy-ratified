@@ -357,29 +357,39 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
     private static DistantMesh.Built bake(AbstractContraptionEntity entity) {
         var contraption = entity.getContraption();
         var builder = new DistantMesh.Builder();
-        var capture = new DistantVertexCapture(builder, true);
-        var clientContraption = contraption.getOrCreateClientContraptionLazy();
-        var renderWorld = clientContraption.getRenderLevel();
-        var pose = new PoseStack();
-        for (var layer : net.minecraft.client.renderer.RenderType.chunkBufferLayers()) {
-            try {
-                var buffer = com.simibubi.create.content.contraptions.render.ContraptionEntityRenderer
-                        .getBuffer(contraption, renderWorld, layer);
-                if (!buffer.isEmpty()) buffer.renderInto(pose, capture);
-            } catch (Throwable ignored) {}
+        try {//1.47.6: the builder's native buffer is freed if anything here throws
+            var capture = new DistantVertexCapture(builder, true);
+            var clientContraption = contraption.getOrCreateClientContraptionLazy();
+            var renderWorld = clientContraption.getRenderLevel();
+            var pose = new PoseStack();
+            for (var layer : net.minecraft.client.renderer.RenderType.chunkBufferLayers()) {
+                try {
+                    var buffer = com.simibubi.create.content.contraptions.render.ContraptionEntityRenderer
+                            .getBuffer(contraption, renderWorld, layer);
+                    if (!buffer.isEmpty()) buffer.renderInto(pose, capture);
+                } catch (Throwable ignored) {}
+            }
+            return builder.buildPersistent();
+        } catch (Throwable t) {
+            builder.discard();
+            throw t;
         }
-        return builder.buildPersistent();
     }
 
     private static DistantMesh.Built bakeRemote(java.util.List<IntegratedContraptionTracker.RemoteBlock> blocks) {
         var builder = new DistantMesh.Builder();
-        var shaper = Minecraft.getInstance().getModelManager().getBlockModelShaper();
-        for (var block : blocks) {
-            if (block.state().isAir() || block.state().getRenderShape() != net.minecraft.world.level.block.RenderShape.MODEL) continue;
-            builder.blockModelLit(block.state(), shaper.getBlockModel(block.state()), BlockPos.ZERO,
-                    block.x(), block.y(), block.z(), 0, 240);
+        try {//1.47.6: freed on a throw
+            var shaper = Minecraft.getInstance().getModelManager().getBlockModelShaper();
+            for (var block : blocks) {
+                if (block.state().isAir() || block.state().getRenderShape() != net.minecraft.world.level.block.RenderShape.MODEL) continue;
+                builder.blockModelLit(block.state(), shaper.getBlockModel(block.state()), BlockPos.ZERO,
+                        block.x(), block.y(), block.z(), 0, 240);
+            }
+            return builder.buildPersistent();
+        } catch (Throwable t) {
+            builder.discard();
+            throw t;
         }
-        return builder.buildPersistent();
     }
 
     private void save(net.minecraft.client.multiplayer.ClientLevel level, UUID id, Snapshot snapshot) {

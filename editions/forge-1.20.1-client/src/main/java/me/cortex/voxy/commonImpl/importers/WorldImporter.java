@@ -156,7 +156,10 @@ public class WorldImporter implements IDataImporter {
         this.blockStateCodec = PalettedContainer.codecRW(Block.BLOCK_STATE_REGISTRY, BlockState.CODEC, PalettedContainer.Strategy.SECTION_STATES, Blocks.AIR.defaultBlockState());;
 
         //Created last so a failure above cant leak a registered service
-        this.service = sm.createService(()->new Pair<>(()->this.jobQueue.poll().run(), ()->{}), 3, "World importer", runChecker);
+        this.service = sm.createService(()->new Pair<>(()->{
+            var job = this.jobQueue.poll();//1.47.6: null once shutdown drained the queue
+            if (job != null) job.run();
+        }, ()->{}), 3, "World importer", runChecker);
     }
 
 
@@ -298,6 +301,10 @@ public class WorldImporter implements IDataImporter {
                 if (entry.getSize() <= 0) {
                     return;
                 }
+                if (entry.getSize() > MAX_REGION_BYTES) {//1.47.6: the declared size was allocated as is
+                    Logger.error("Skipping " + entry.getName() + ": " + entry.getSize() + " bytes");
+                    return;
+                }
                 var buf = new MemoryBuffer(entry.getSize());
                 try {
                     try (var channel = Channels.newChannel(file.getInputStream(entry))) {
@@ -408,12 +415,16 @@ public class WorldImporter implements IDataImporter {
             return;
         }
         try (var fileStream = FileChannel.open(file.toPath(), StandardOpenOption.READ)) {
-            if (fileStream.size() == 0) {
+            if (fileStream.size() == 0 || fileStream.size() > MAX_REGION_BYTES) {
                 return;
             }
             var fileData = new MemoryBuffer(fileStream.size());
             try {
-                if (fileStream.read(fileData.asByteBuffer(), 0) < 8192) {
+                //1.47.6: read until full (one read() may return less, leaving the rest uninitialised native memory)
+                var bb = fileData.asByteBuffer();
+                while (bb.hasRemaining() && fileStream.read(bb, bb.position()) > 0) {
+                }
+                if (bb.position() < 8192) {
                     Logger.warn("Header of region file invalid");
                     return;
                 }
@@ -589,6 +600,7 @@ public class WorldImporter implements IDataImporter {
     }
 
     private static final byte[] EMPTY = new byte[0];
+    private static final long MAX_REGION_BYTES = 256L << 20;//1.47.6: a region file (1024 chunks) larger than this is skipped
     private static final ThreadLocal<VoxelizedSection> SECTION_CACHE = ThreadLocal.withInitial(VoxelizedSection::createEmpty);
     private void importSectionNBT(int x, int y, int z, CompoundTag section, int[] surfaceHeights) {
         if (section.getCompound("block_states").isEmpty()) {
@@ -598,6 +610,9 @@ public class WorldImporter implements IDataImporter {
         byte[] blockLightData = section.getByteArray("BlockLight");
         byte[] skyLightData = section.getByteArray("SkyLight");
 
+        //1.47.6: DataLayer throws on any length but 2048; a bad array now drops that light instead of the section
+        if (blockLightData.length != 0 && blockLightData.length != DataLayer.SIZE) blockLightData = new byte[0];
+        if (skyLightData.length != 0 && skyLightData.length != DataLayer.SIZE) skyLightData = new byte[0];
         DataLayer blockLight;
         if (blockLightData.length != 0) {
             blockLight = new DataLayer(blockLightData);
@@ -614,9 +629,9 @@ public class WorldImporter implements IDataImporter {
 
         var blockStatesRes = blockStateCodec.parse(NbtOps.INSTANCE, section.getCompound("block_states"));
         //? if 1.20.1 {
-        blockStatesRes.get().ifRight(partial -> {
+        if (blockStatesRes.result().isEmpty()) {//1.47.6: the return in the old ifRight lambda only left the lambda
             return;
-        });
+        }
         //?} else {
         /*if (!blockStatesRes.hasResultOrPartial()) {
             //TODO: if its only partial, it means should try to upgrade the nbt format with datafixerupper probably

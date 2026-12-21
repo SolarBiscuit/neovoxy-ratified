@@ -206,7 +206,7 @@ public final class Mipper {
                         bestUnique = uniqueIndex;
                     }
                 }
-                if (bestUnique >= 0 && bestScore > 0 && opaqueScore <= bestScore) {
+                if (bestUnique >= 0 && bestScore > 0 && (shorelineFix ? opaqueScore < bestScore : opaqueScore <= bestScore)) {
                     int selected = pickRepresentative(scratch, bestUnique, fluidLayer, true);
                     if (selected >= 0) {
                         return withLight(states[selected], downsampleLight(blockLight, skyLight));
@@ -245,7 +245,7 @@ public final class Mipper {
                             && scratch.stateUniqueIndex[7] < 0;
                     long selectedState = withLight(states[selected], downsampleLight(blockLight, skyLight));
                     if (flatSurfaceTie) return Mapper.makeSurfaceCarrier(selectedState);
-                    if (nonAir > 4) return selectedState;
+                    if (nonAir > 4 || shorelineFix) return selectedState;
                 }
             }
         }
@@ -254,6 +254,12 @@ public final class Mipper {
         // to air. Maximum skylight also prevents successive mips turning open air black.
         return withLight(nonAir == 0 ? i111 : 0L, downsampleLight(blockLight, skyLight));
     }
+
+    /**
+     * 1.47.6 (H12, off by default): at a coast, land wins a tie with fluid, and a half-solid cell that is not a flat
+     * surface keeps its block instead of rounding to air. Set by /voxy debug mipper shoreline; newly built LODs only.
+     */
+    public static volatile boolean shorelineFix = false;
 
     private static final class Scratch {
         private final long[] states = new long[8];

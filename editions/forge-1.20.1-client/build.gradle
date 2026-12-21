@@ -184,6 +184,7 @@ tasks.register('verifyCulling', JavaExec) {
     verifyBitSetAndArena  : ['me.cortex.voxy.common.util.BitSetAndArenaVerification', 'Verifies the node id bit set and arena bounds'],
     verifyExtGlsl         : ['me.cortex.voxy.client.api.ext.ExtGlslVerification', 'Verifies uniform blocks in comments are not kept alive'],
     verifyStd140Layout    : ['me.cortex.voxy.client.iris.Std140LayoutVerification', 'Verifies pack uniform block offsets against std140'],
+    verifyServerFolderName: ['me.cortex.voxy.client.ServerFolderNameVerification', 'Verifies server LOD folder names are unchanged or sanitised'],
 ].each { name, spec ->
     tasks.register(name, JavaExec) {
         group = 'verification'
@@ -197,7 +198,7 @@ tasks.register('verifyCulling', JavaExec) {
 tasks.named('check') {
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
-            tasks.named('verifyStd140Layout')
+            tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName')
 }
 
 tasks.withType(JavaCompile).configureEach {

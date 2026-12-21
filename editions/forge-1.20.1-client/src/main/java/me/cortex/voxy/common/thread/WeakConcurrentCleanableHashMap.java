@@ -88,12 +88,15 @@ public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
         if (ref != null) {
             LongArrayFIFOQueue ids = new LongArrayFIFOQueue();
             this.k2iLock.lock();
-            do {
-                long id = this.k2i.removeLong(ref);
-                if (id < 0) continue;
-                ids.enqueue(id);
-            } while ((ref = (WeakReference<K>) this.cleanupQueue.poll()) != null);
-            this.k2iLock.unlock();
+            try {
+                do {
+                    long id = this.k2i.removeLong(ref);
+                    if (id < 0) continue;
+                    ids.enqueue(id);
+                } while ((ref = (WeakReference<K>) this.cleanupQueue.poll()) != null);
+            } finally {
+                this.k2iLock.unlock();
+            }
             if (ids.isEmpty()) return;
             int count = ids.size();
             while (!ids.isEmpty()) {
@@ -109,9 +112,9 @@ public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
                     count--;
                 }
             }
-            if (this.count.addAndGet(-count)<0) {
-                throw new IllegalStateException();
-            }
+            //1.47.6: clear() may have zeroed the count after these values left their buckets (it then threw)
+            int removed = count;
+            this.count.updateAndGet(c -> Math.max(0, c - removed));
         }
     }
 
@@ -119,20 +122,28 @@ public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
         this.cleanup();
 
         List<V> values = new ArrayList<>(this.size());
-        //lock everything
-        for (var lock : this.i2vLocks) {
-            lock.lock();
-        }
-        this.k2iLock.lock();
-        this.k2i.clear();//Clear here while its safe to do so
-        for (var i2v : this.i2v) {
-            values.addAll(i2v.values());
-            i2v.clear();
-        }
-        this.count.set(0);
-        this.k2iLock.unlock();
-        for (var lock : this.i2vLocks) {
-            lock.unlock();
+        //lock everything (1.47.6: released in finally)
+        int locked = 0;
+        try {
+            for (var lock : this.i2vLocks) {
+                lock.lock();
+                locked++;
+            }
+            this.k2iLock.lock();
+            try {
+                this.k2i.clear();//Clear here while its safe to do so
+                for (var i2v : this.i2v) {
+                    values.addAll(i2v.values());
+                    i2v.clear();
+                }
+                this.count.set(0);
+            } finally {
+                this.k2iLock.unlock();
+            }
+        } finally {
+            for (int i = 0; i < locked; i++) {
+                this.i2vLocks[i].unlock();
+            }
         }
         return values;
     }

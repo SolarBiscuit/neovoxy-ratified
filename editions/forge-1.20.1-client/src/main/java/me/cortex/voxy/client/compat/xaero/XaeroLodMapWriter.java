@@ -417,26 +417,28 @@ public final class XaeroLodMapWriter {
                             section.release();
                         }
                     }
+                    //1.47.6: the engine (and so its Mapper) is held until the tiles are extracted: it was released here and
+                    // the Mapper read below could race the world closing
+                    if (this.biomes.length < mapper.getBiomeEntries().length) {
+                        this.biomes = LodTileExtractor.biomeKeys(mapper);
+                    }
+                    var lod = new LodTileExtractor.LodColumn(byY, minLodY, mapper, this.biomes, lvl);
+                    int topY = lod.topY();
+                    if (topY == Integer.MIN_VALUE) continue;
+                    for (int dz = 0; dz < chunksPerSide; dz++) {
+                        for (int dx = 0; dx < chunksPerSide; dx++) {
+                            int cx = baseX + dx;
+                            int cz = baseZ + dz;
+                            if (this.isDone(cx, cz, lvl) || (lvl > 0 && offered.contains(ChunkPos.asLong(cx, cz)))) continue;
+                            var tile = LodTileExtractor.extract(lod, dx << 4, dz << 4, cx, cz, this.worldBottomY, this.worldTopY, topY);
+                            if (tile == null) continue;
+                            offered.add(ChunkPos.asLong(cx, cz));
+                            this.pendingTiles.incrementAndGet();
+                            this.ready.add(tile);
+                        }
+                    }
                 } finally {
                     this.releaseEngine();
-                }
-                if (this.biomes.length < mapper.getBiomeEntries().length) {
-                    this.biomes = LodTileExtractor.biomeKeys(mapper);
-                }
-                var lod = new LodTileExtractor.LodColumn(byY, minLodY, mapper, this.biomes, lvl);
-                int topY = lod.topY();
-                if (topY == Integer.MIN_VALUE) continue;
-                for (int dz = 0; dz < chunksPerSide; dz++) {
-                    for (int dx = 0; dx < chunksPerSide; dx++) {
-                        int cx = baseX + dx;
-                        int cz = baseZ + dz;
-                        if (this.isDone(cx, cz, lvl) || (lvl > 0 && offered.contains(ChunkPos.asLong(cx, cz)))) continue;
-                        var tile = LodTileExtractor.extract(lod, dx << 4, dz << 4, cx, cz, this.worldBottomY, this.worldTopY, topY);
-                        if (tile == null) continue;
-                        offered.add(ChunkPos.asLong(cx, cz));
-                        this.pendingTiles.incrementAndGet();
-                        this.ready.add(tile);
-                    }
                 }
             }
             return waitedNs;
@@ -558,8 +560,11 @@ public final class XaeroLodMapWriter {
         GeneratedChunkSet filled = new GeneratedChunkSet();
         GeneratedChunkSet coarse = new GeneratedChunkSet();
         if (instance instanceof VoxyClientInstance clientInstance) {
-            String name = voxyWorld.getWorldId() + '-' + Integer.toHexString(mapKey.hashCode());
+            //1.47.6: 64 bits of SHA-256 of the map key (a 32-bit hashCode let two maps share a progress file); an old file is
+            // renamed once
+            String name = voxyWorld.getWorldId() + '-' + mapKeyHash(mapKey);
             Path folder = clientInstance.getStorageBasePath().resolve("xaero_map_sync");
+            renameOld(folder, voxyWorld.getWorldId() + '-' + Integer.toHexString(mapKey.hashCode()), name);
             file = folder.resolve(name + ".bin");
             coarseFile = folder.resolve(name + "-coarse.bin");
             try {
@@ -577,6 +582,27 @@ public final class XaeroLodMapWriter {
         Logger.info("Xaero LOD map writer started for " + level.dimension().location() + " (" + filled.size()
                 + " chunks already filled, " + coarse.size() + " from coarse LODs)");
         return true;
+    }
+
+    private static String mapKeyHash(String key) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void renameOld(Path folder, String oldName, String newName) {
+        for (String suffix : new String[]{".bin", "-coarse.bin"}) {
+            Path old = folder.resolve(oldName + suffix);
+            Path now = folder.resolve(newName + suffix);
+            try {
+                if (java.nio.file.Files.exists(old) && !java.nio.file.Files.exists(now)) java.nio.file.Files.move(old, now);
+            } catch (java.io.IOException e) {
+                Logger.warn("Could not rename the Xaero LOD map progress " + old + ": " + e.getMessage());
+            }
+        }
     }
 
     private void intake(Session s) {

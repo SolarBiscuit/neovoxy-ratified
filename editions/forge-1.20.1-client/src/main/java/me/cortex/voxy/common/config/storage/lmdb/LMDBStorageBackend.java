@@ -28,14 +28,20 @@ public class LMDBStorageBackend extends StorageBackend {
     private final LMDBInterface dbi;
     private final LMDBInterface.Database sectionDatabase;
     private final LMDBInterface.Database idMappingDatabase;
+    private volatile boolean closed;//1.47.6: no transaction starts after close(), which waits for running ones
     public LMDBStorageBackend(String file) {
         this.dbi = new LMDBInterface.Builder()
                 .setMaxDbs(2)
                 .open(file, 0)//MDB_NOLOCK (IF I DO THIS, must sync the db manually)// TODO: THIS
                 .fetch();
-        this.dbi.setMapSize(GROW_SIZE);
-        this.sectionDatabase = this.dbi.createDb("world_sections");
-        this.idMappingDatabase = this.dbi.createDb("id_mapping");
+        try {
+            this.dbi.setMapSize(GROW_SIZE);
+            this.sectionDatabase = this.dbi.createDb("world_sections");
+            this.idMappingDatabase = this.dbi.createDb("id_mapping");
+        } catch (RuntimeException e) {
+            this.dbi.close();//1.47.6: the environment leaked when opening failed here
+            throw e;
+        }
     }
 
     private void growEnv() {
@@ -73,6 +79,9 @@ public class LMDBStorageBackend extends StorageBackend {
     private <T> T synchronizedTransaction(Supplier<T> transaction) {
         try {
             this.accessingCounts.getAndAdd(1);
+            if (this.closed) {
+                throw new IllegalStateException("LOD storage is closed");
+            }
             //Check if its locked, if it is locked then need to release the access, wait till resize is finished then
             while (this.resizeLock.isLocked()) {
                 this.accessingCounts.getAndAdd(-1);
@@ -149,6 +158,11 @@ public class LMDBStorageBackend extends StorageBackend {
                     var keyPtr = MDBVal.malloc(transaction.stack);
                     var valPtr = MDBVal.malloc(transaction.stack);
                     while (cursor.get(MDB_NEXT, keyPtr, valPtr) != MDB_NOTFOUND) {
+                        //1.47.6: a corrupt entry (short key, oversized value) is skipped instead of misread
+                        if (keyPtr.mv_size() < 4 || valPtr.mv_size() > (4 << 20)) {
+                            Logger.error("Skipping a corrupt LMDB id mapping (key " + keyPtr.mv_size() + " bytes, value " + valPtr.mv_size() + " bytes)");
+                            continue;
+                        }
                         int keyVal = keyPtr.mv_data().getInt(0);
                         byte[] data = new byte[(int) valPtr.mv_size()];
                         Objects.requireNonNull(valPtr.mv_data()).get(data);
@@ -168,6 +182,18 @@ public class LMDBStorageBackend extends StorageBackend {
     }
 
     public void close() {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (this.accessingCounts.get() > 0) {//running transactions finish before the environment goes
+            if (System.nanoTime() > deadline) {
+                Logger.error("LOD storage still in use after 5s of closing (" + this.accessingCounts.get() + " operations), leaving it open");
+                return;
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+        }
         this.sectionDatabase.close();
         this.idMappingDatabase.close();
         this.dbi.close();

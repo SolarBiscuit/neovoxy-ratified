@@ -163,14 +163,19 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
 
     private static DistantMesh bake(List<Segment> segments, int baseY) {
         var b = new DistantMesh.Builder();
-        for (Segment s : segments) {
-            float y0 = s.bottom - baseY, y1 = s.top - baseY;
-            side(b, -RADIUS, y0, -RADIUS, RADIUS, y1, -RADIUS, s.bottom, s.top, s.rgb, 2);
-            side(b, RADIUS, y0, RADIUS, -RADIUS, y1, RADIUS, s.bottom, s.top, s.rgb, 3);
-            side(b, RADIUS, y0, -RADIUS, RADIUS, y1, RADIUS, s.bottom, s.top, s.rgb, 4);
-            side(b, -RADIUS, y0, RADIUS, -RADIUS, y1, -RADIUS, s.bottom, s.top, s.rgb, 5);
+        try {//1.47.6: freed on a throw
+            for (Segment s : segments) {
+                float y0 = s.bottom - baseY, y1 = s.top - baseY;
+                side(b, -RADIUS, y0, -RADIUS, RADIUS, y1, -RADIUS, s.bottom, s.top, s.rgb, 2);
+                side(b, RADIUS, y0, RADIUS, -RADIUS, y1, RADIUS, s.bottom, s.top, s.rgb, 3);
+                side(b, RADIUS, y0, -RADIUS, RADIUS, y1, RADIUS, s.bottom, s.top, s.rgb, 4);
+                side(b, -RADIUS, y0, RADIUS, -RADIUS, y1, -RADIUS, s.bottom, s.top, s.rgb, 5);
+            }
+            return b.build();
+        } catch (Throwable t) {
+            b.discard();
+            throw t;
         }
-        return b.build();
     }
 
     private static void side(DistantMesh.Builder b, float x0, float y0, float z0,

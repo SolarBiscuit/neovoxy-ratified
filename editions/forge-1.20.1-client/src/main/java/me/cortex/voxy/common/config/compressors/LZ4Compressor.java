@@ -14,7 +14,9 @@ public class LZ4Compressor implements StorageCompressor {
     private final net.jpountz.lz4.LZ4Compressor compressor;
     private final net.jpountz.lz4.LZ4SafeDecompressor decompressor;
     public LZ4Compressor() {
-        this.decompressor = LZ4Factory.nativeInstance().safeDecompressor();//Bounds-checked: the fast decompressor can read out of bounds (native crash) on corrupt input
+        //1.47.6: the pure Java decompressor (lz4-java 1.8.0's native and unsafe paths have CVE-2025-12183); compression
+        // is unchanged
+        this.decompressor = LZ4Factory.safeInstance().safeDecompressor();//Bounds-checked: the fast decompressor can read out of bounds (native crash) on corrupt input
         this.compressor = LZ4Factory.nativeInstance().fastCompressor();
     }
 

@@ -110,6 +110,13 @@ public class ConfigBuildCtx {
      * @return the input
      */
     public String ensurePathExists(String path) {
+        //1.47.6: checked on the final path: concatPath only saw the path before substitution, so a ".." from a property
+        // value got through. Absolute and drive paths stay allowed (local configs point storage anywhere on purpose)
+        for (var part : new File(path).toPath()) {
+            if (part.toString().equals("..")) {
+                throw new IllegalStateException("Relative resolving not supported: " + path);
+            }
+        }
         try {
             Files.createDirectories(new File(path).toPath());
         } catch (Exception e) {

@@ -24,7 +24,9 @@ public class RedisStorageBackend extends StorageBackend {
     }
 
     public RedisStorageBackend(String host, int port, String prefix, String user, String password) {
-        this.pool = new JedisPool(host, port);
+        //1.47.6: credentials go to the pool (it authenticates each new connection) instead of an AUTH before every
+        // operation, and connect/read time out after 5 s instead of hanging a storage thread on a dead server
+        this.pool = new JedisPool(new org.apache.commons.pool2.impl.GenericObjectPoolConfig<>(), host, port, 5000, user, password);
         this.user = user;
         this.password = password;
         this.WORLD = (prefix+"world_sections").getBytes(StandardCharsets.UTF_8);
@@ -39,10 +41,6 @@ public class RedisStorageBackend extends StorageBackend {
     @Override
     public MemoryBuffer getSectionData(long key, MemoryBuffer scratch) {
         try (var jedis = this.pool.getResource()) {
-            if (this.user != null) {
-                jedis.auth(this.user, this.password);
-            }
-
             var result = jedis.hget(WORLD, longToBytes(key));
             if (result == null) {
                 return null;
@@ -61,10 +59,6 @@ public class RedisStorageBackend extends StorageBackend {
     @Override
     public void setSectionData(long key, MemoryBuffer data) {
         try (var jedis = this.pool.getResource()) {
-            if (this.user != null) {
-                jedis.auth(this.user, this.password);
-            }
-
             var buffer = new byte[(int) data.size];
             UnsafeUtil.memcpy(data.address, buffer);
             jedis.hset(WORLD, longToBytes(key), buffer);
@@ -74,10 +68,6 @@ public class RedisStorageBackend extends StorageBackend {
     @Override
     public void deleteSectionData(long key) {
         try (var jedis = this.pool.getResource()) {
-            if (this.user != null) {
-                jedis.auth(this.user, this.password);
-            }
-
             jedis.hdel(WORLD, longToBytes(key));
         }
     }
@@ -85,10 +75,6 @@ public class RedisStorageBackend extends StorageBackend {
     @Override
     public void putIdMapping(int id, ByteBuffer data) {
         try (var jedis = this.pool.getResource()) {
-            if (this.user != null) {
-                jedis.auth(this.user, this.password);
-            }
-
             var buffer = new byte[data.remaining()];
             data.get(buffer);
             data.rewind();
@@ -99,16 +85,16 @@ public class RedisStorageBackend extends StorageBackend {
     @Override
     public Int2ObjectOpenHashMap<byte[]> getIdMappingsData() {
         try (var jedis = this.pool.getResource()) {
-            if (this.user != null) {
-                jedis.auth(this.user, this.password);
-            }
-
             var mappings = jedis.hgetAll(MAPPINGS);
             var out = new Int2ObjectOpenHashMap<byte[]>();
             if (mappings == null) {
                 return out;
             }
             for (var entry : mappings.entrySet()) {
+                if (entry.getKey().length != 4) {//1.47.6: a corrupt key is skipped (bytesToInt read past a short one)
+                    me.cortex.voxy.common.Logger.error("Skipping a Redis id mapping with a " + entry.getKey().length + " byte key");
+                    continue;
+                }
                 out.put(bytesToInt(entry.getKey()), entry.getValue());
             }
             return out;

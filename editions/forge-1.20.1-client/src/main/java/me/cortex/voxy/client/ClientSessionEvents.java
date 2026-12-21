@@ -40,6 +40,7 @@ public class ClientSessionEvents {
             holder.voxy$shutdownRenderer();
         }
         me.cortex.voxy.client.api.ext.LodShaderExtensions.onSessionEnd();
+        ChunkLeaveIngest.clear();//1.47.6: it held the last ClientLevel (the whole world) until the next session
         VoxyCommon.shutdownInstance();
     }
 }

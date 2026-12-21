@@ -38,7 +38,12 @@ public abstract class VoxyClient {
             }
             try {
                 FileOutputStream fis = new FileOutputStream(vf.resolve("voxy.lock").toFile());
-                EXCLUSIVE_LOCK = fis.getChannel().lock(0, Long.MAX_VALUE, false);
+                try {
+                    EXCLUSIVE_LOCK = fis.getChannel().lock(0, Long.MAX_VALUE, false);
+                } catch (NonWritableChannelException | IOException e) {
+                    fis.close();//1.47.6: the stream leaked when locking failed
+                    throw e;
+                }
             } catch (NonWritableChannelException | IOException e) {
                 //If some error write to log and unsupport
                 Logger.error("Failed to acquire exclusive voxy lock file, mod will be disabled");

@@ -26,13 +26,20 @@ public class LMDBInterface {
             }
         }
 
+        //1.47.6: a failed step closes the environment (it leaked, with the database files held open)
         public Builder setMaxDbs(int maxDbs) {
-            E(mdb_env_set_maxdbs(this.env, maxDbs));
-            return this;
+            return this.orClose(mdb_env_set_maxdbs(this.env, maxDbs));
         }
 
         public Builder open(String directory, int flags) {
-            E(mdb_env_open(this.env, directory, flags, 0664));
+            return this.orClose(mdb_env_open(this.env, directory, flags, 0664));
+        }
+
+        private Builder orClose(int rc) {
+            if (rc != MDB_SUCCESS) {
+                mdb_env_close(this.env);
+                E(rc);
+            }
             return this;
         }
 

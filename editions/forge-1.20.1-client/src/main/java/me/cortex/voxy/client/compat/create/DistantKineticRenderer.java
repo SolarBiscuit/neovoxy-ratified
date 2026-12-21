@@ -307,11 +307,10 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         var renderer = dispatcher.getRenderer(kinetic);
         if (renderer == null) return new DistantMesh.Built(null, null);
         var builder = new DistantMesh.Builder();
-        int blockLight = light & 0xFFFF;
-        int skyLight = light >>> 16 & 0xFFFF;
-        var capture = new DistantVertexCapture(builder, true, blockLight, skyLight);
         CAPTURING.set(true);
         try {
+            //1.47.6: the capture is made inside the try, so a throw there no longer skips the reset or leaks the builder
+            var capture = new DistantVertexCapture(builder, true, light & 0xFFFF, light >>> 16 & 0xFFFF);
             ((net.minecraft.client.renderer.blockentity.BlockEntityRenderer<KineticBlockEntity>) renderer)
                     .render(kinetic, 1.0f, new PoseStack(), capture, light, OverlayTexture.NO_OVERLAY);
         } catch (Throwable ignored) {

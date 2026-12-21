@@ -68,8 +68,11 @@ public class RawDownloadStream {
             var frame = this.frames.poll();
             for (var fragment : frame.fragments) {
                 long addr = this.downloadBuffer.addr() + fragment.allocation;
-                fragment.callback.accept(addr);
-                this.allocationArena.free(fragment.allocation);
+                try {
+                    fragment.callback.accept(addr);
+                } finally {
+                    this.allocationArena.free(fragment.allocation);//1.47.6: a throwing callback leaked its allocation
+                }
             }
             frame.fence.free();
         }

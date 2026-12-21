@@ -117,11 +117,7 @@ public class DHImporter implements IDataImporter {
         this.worldHeightSections = (worldHeight+15)/16;
 
         String con = "jdbc:sqlite:" + file.getPath();
-        try {
-            this.db = DriverManager.getConnection(con);
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
+        this.db = openDatabase(con);
         this.service = servicePool.createService(()->{
             try {
                 var dataFetchStmt = this.db.prepareStatement("SELECT Data,ColumnGenerationStep,Mapping FROM FullData WHERE DetailLevel = 0 AND PosX = ? AND PosZ = ?;");
@@ -190,7 +186,7 @@ public class DHImporter implements IDataImporter {
                     }
                 }
 
-                while (!this.tasks.isEmpty()) {
+                while (!this.tasks.isEmpty() && this.isRunning && this.service.isLive()) {//1.47.6: not forever on a dead service
                     try {
                         Thread.sleep(500);
                     } catch (InterruptedException e) {
@@ -210,6 +206,23 @@ public class DHImporter implements IDataImporter {
         this.isRunning = true;
         this.runner.setDaemon(true);
         this.runner.start();
+    }
+
+    //1.47.6: read-only, so an import never writes to the Distant Horizons database. Falls back to read-write (as before)
+    // where SQLite cannot open it read-only, e.g. a WAL database in a folder without its -shm file
+    private static Connection openDatabase(String con) {
+        var readOnly = new org.sqlite.SQLiteConfig();
+        readOnly.setReadOnly(true);
+        try {
+            return DriverManager.getConnection(con, readOnly.toProperties());
+        } catch (SQLException e) {
+            Logger.warn("Could not open the DH database read-only (" + e.getMessage() + "), opening it read-write");
+        }
+        try {
+            return DriverManager.getConnection(con);
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private static String getSerialBlockState(BlockState state) {
@@ -232,8 +245,8 @@ public class DHImporter implements IDataImporter {
         final String STATE_STRING_SEPARATOR = "_STATE_";
         var stream = new DataInputStream(in);
         int entries = stream.readInt();
-        if (entries < 0)
-            throw new IllegalStateException();
+        if (entries < 0 || entries > (1 << 20))//1.47.6: a corrupt count allocated up to 16 GB
+            throw new IllegalStateException("Bad DH mapping entry count " + entries);
         long[] out = new long[entries];
         for (int i = 0; i < entries; i++) {
             int biomeId;
@@ -319,7 +332,7 @@ public class DHImporter implements IDataImporter {
     private static InputStream createDecompressedStream(int decompressor, InputStream in, WorkCTX ctx) throws IOException {
         if (decompressor == 3) {
             ctx.cache.reset();
-            return new XZInputStream(IOUtils.toBufferedInputStream(in), -1, false, ctx.cache);
+            return new XZInputStream(IOUtils.toBufferedInputStream(in), 64 * 1024, false, ctx.cache);//1.47.6: 64 MiB limit (KiB), was none
         } else if (decompressor == 4) {
             if (ctx.zstdScratch == null) {
                 ctx.zstdScratch = MemoryUtil.memAlloc(8196);
@@ -386,8 +399,8 @@ public class DHImporter implements IDataImporter {
                 int bPos = me.cortex.voxy.common.util.BitMath.expand(x&0xF, 0b00_00_0000_0000_1111) |
                            me.cortex.voxy.common.util.BitMath.expand(z, 0b00_11_0000_1111_0000);
                 short cl = stream.readShort();
-                if (cl < 0) {
-                    throw new IllegalStateException();
+                if (cl < 0 || cl * 8 > col.length) {//1.47.6: a column has at most a run per block of height; more overran col
+                    throw new IllegalStateException("Bad DH column length " + cl);
                 }
                 stream.readFully(col, 0, cl*8);//a short read left stale entries
                 for (int j = 0; j < cl; j++) {
@@ -445,13 +458,16 @@ public class DHImporter implements IDataImporter {
         stream.close();
     }
     private void importSection(PreparedStatement dataFetchStmt, WorkCTX ctx, Task task) {
-        if (!this.isRunning) {
+        if (!this.isRunning || task == null) {//1.47.6: the queue can be drained by shutdown
             return;
         }
         try {
             dataFetchStmt.setInt(1, task.x);
             dataFetchStmt.setInt(2, task.z);
             try (var rs = dataFetchStmt.executeQuery()) {
+                if (!rs.next()) {//1.47.6: no row for this position
+                    return;
+                }
                 var mapping = readMappings(createDecompressedStream(task.compression, rs.getBinaryStream(3), ctx), ctx);
                 //var columnGenStep = new byte[64*64];
                 //readStream(rs.getBinaryStream(2), cache, columnGenStep);

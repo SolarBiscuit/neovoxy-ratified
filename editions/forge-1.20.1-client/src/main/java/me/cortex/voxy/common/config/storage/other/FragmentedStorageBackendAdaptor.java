@@ -24,7 +24,7 @@ public class FragmentedStorageBackendAdaptor extends StorageBackend {
     public FragmentedStorageBackendAdaptor(StorageBackend... backends) {
         this.backends = backends;
         int len = backends.length;
-        if ((len&(len-1)) != 0) {
+        if (len <= 0 || (len&(len-1)) != 0) {//1.47.6: 0 passed the power of 2 test (and & -1 picked backend 0 of none)
             throw new IllegalArgumentException("Backend count not a power of 2");
         }
     }
