@@ -636,7 +636,7 @@ public class AsyncNodeManager {
 
                 int copies = upload.dataUploadPoints.size();
                 int upCopies = UploadStream.alignUpAlloc(copies*16);
-                int scratchSize = (int) upload.arena.getSize() * 8;
+                int scratchSize = Math.toIntExact(upload.arena.getSize() * 8L);//1.47.5: the *8 overflowed after the int cast
                 int upScratchSize = UploadStream.alignUpAlloc(scratchSize);
                 long ptr = UploadStream.INSTANCE.rawUploadAddress(upScratchSize + upCopies);
                 UnsafeUtil.memcpy(upload.scratchHeaderBuffer.address, UploadStream.INSTANCE.getBaseAddress() + ptr, copies * 16L);

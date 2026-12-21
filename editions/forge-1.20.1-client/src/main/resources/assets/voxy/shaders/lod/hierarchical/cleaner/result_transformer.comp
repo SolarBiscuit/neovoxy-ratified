@@ -18,8 +18,14 @@ layout(binding = VISIBILITY_BUFFER_BINDING, std430) restrict buffer VisibilityBu
 };
 
 layout(location=0) uniform uint visibilityCounter;
+//1.47.5: NodeCleaner's fill value (maxNodeCount - 2), left in slots when fewer nodes sort: no node, so skipped
+layout(location=1) uniform uint sentinelId;
 void main() {
     uint id = minVisIds[gl_LocalInvocationID.x];
+    if (id == sentinelId) {
+        outputBuffer[gl_LocalInvocationID.x] = uvec2(-1);
+        return;
+    }
     uvec4 node = nodes[id];
     uvec2 res = node.xy;
     if (all(equal(node, uvec4(-1)))) {//If its a empty node, TODO: DONT THINK THIS IS ACTUALLY CORRECT

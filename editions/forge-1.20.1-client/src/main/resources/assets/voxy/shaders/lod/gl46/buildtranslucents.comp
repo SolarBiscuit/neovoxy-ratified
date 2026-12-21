@@ -23,6 +23,8 @@ layout(binding = TRANSLUCENT_DISTANCE_BUFFER_BINDING, std430) restrict buffer Tr
     uint[] translucentCommandData;
 };
 
+#define QUAD_CHUNK 16380u
+
 void writeCmd(uint idx, uint instance, uint offset, uint quadCount) {
     DrawCommand cmd;
     cmd.count = quadCount * 6;
@@ -47,10 +49,16 @@ void main() {
     //The -1 is because we want 0 to TRANSLUCENT_WRITE_BASE, exclusive of ending, not inclusive (0->1023)
     dist = (TRANSLUCENT_WRITE_BASE-1)-min(dist, (TRANSLUCENT_WRITE_BASE-1));
 
-    uint drawSlot = atomicAdd(translucentCommandData[dist],1);
+    //1.47.5: buckets above QUAD_CHUNK (the shared index buffer) split like cmdgen's opaque ones; cmdgen counted the slots
+    uint quadCount = meta.b.x&0xFFFFu;
+    uint cmds = (quadCount + QUAD_CHUNK - 1u) / QUAD_CHUNK;
+    uint drawSlot = atomicAdd(translucentCommandData[dist], cmds);
+    uint offset = extractQuadStart(meta);
     //Keep the write inside the translucent command region
-    if (drawSlot >= uint(TRANSLUCENT_DRAW_COUNT)) {
-        return;
+    while (quadCount != 0u && drawSlot < uint(TRANSLUCENT_DRAW_COUNT)) {
+        uint chunk = min(quadCount, QUAD_CHUNK);
+        writeCmd((drawSlot++)+TRANSLUCENT_OFFSET, drawId, offset, chunk);
+        offset += chunk;
+        quadCount -= chunk;
     }
-    writeCmd(drawSlot+TRANSLUCENT_OFFSET, drawId, extractQuadStart(meta), meta.b.x&0xFFFF);
 }

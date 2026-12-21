@@ -205,13 +205,17 @@ public class SharedIndexBuffer {
         return buffer;
     }
 
+    //1.47.5: 4 bytes an index (2 were allocated: an overrun if ever called), winding as generateQuadIndicesShort
     public static MemoryBuffer generateQuadIndicesInt(int quadCount) {
-        MemoryBuffer buffer = new MemoryBuffer(quadCount * 6L * 2);
+        if (quadCount < 0 || quadCount > (Integer.MAX_VALUE >> 2)) {
+            throw new IllegalArgumentException("Quad count out of range: " + quadCount);
+        }
+        MemoryBuffer buffer = new MemoryBuffer(quadCount * 6L * Integer.BYTES);
         long ptr = buffer.address;
         for(int i = 0; i < quadCount*4; i += 4) {
-            MemoryUtil.memPutInt(ptr + (0*4), i);
-            MemoryUtil.memPutInt(ptr + (1*4), (i + 1));
-            MemoryUtil.memPutInt(ptr + (2*4), (i + 2));
+            MemoryUtil.memPutInt(ptr + (0*4), (i + 1));
+            MemoryUtil.memPutInt(ptr + (1*4), (i + 2));
+            MemoryUtil.memPutInt(ptr + (2*4), i);
             MemoryUtil.memPutInt(ptr + (3*4), (i + 1));
             MemoryUtil.memPutInt(ptr + (4*4), (i + 3));
             MemoryUtil.memPutInt(ptr + (5*4), (i + 2));

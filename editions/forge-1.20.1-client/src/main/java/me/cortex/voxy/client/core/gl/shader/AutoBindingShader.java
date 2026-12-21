@@ -126,7 +126,9 @@ public class AutoBindingShader extends Shader {
                 if (binding.offset == 0 && binding.size == -1) {
                     glBindBufferBase(binding.target, binding.index, binding.buffer.id);
                 } else {
-                    glBindBufferRange(binding.target, binding.index, binding.buffer.id, binding.offset, binding.size);
+                    //1.47.5: size -1 means "to the end"; with an offset it was passed on as -1 (GL_INVALID_VALUE)
+                    long size = binding.size == -1 ? binding.buffer.size() - binding.offset : binding.size;
+                    glBindBufferRange(binding.target, binding.index, binding.buffer.id, binding.offset, size);
                 }
             }
         }

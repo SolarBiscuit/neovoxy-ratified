@@ -15,6 +15,7 @@ void main() {
 
     opaqueDrawCount = 0;
     translucentDrawCount = 0;
+    translucentCmdCount = 0;
     temporalOpaqueDrawCount = 0;
 
     cullDrawIndirectCommand.count = 6*2*3;

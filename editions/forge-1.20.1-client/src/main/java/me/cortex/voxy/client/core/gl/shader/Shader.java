@@ -227,8 +227,9 @@ public class Shader extends TrackedObject {
                 long ptr = MemoryUtil.memAddress(MemoryUtil.memUTF8(src, true));
                 try (var stack = MemoryStack.stackPush()) {
                     GL20C.nglShaderSource(shader, 1, stack.pointers(ptr).address0(), 0);
+                } finally {
+                    MemoryUtil.nmemFree(ptr);//1.47.5: freed even when the source upload throws
                 }
-                MemoryUtil.nmemFree(ptr);
             }
             GL20C.glCompileShader(shader);
             String log = GL20C.glGetShaderInfoLog(shader);
@@ -242,7 +243,9 @@ public class Shader extends TrackedObject {
             if (result != GL20C.GL_TRUE) {
                 GL20C.glDeleteShader(shader);
                 try {
-                    Files.writeString(Path.of("SHADER_DUMP.txt"), src);
+                    //1.47.5: into logs/ beside the game log, not the working directory
+                    Files.createDirectories(Path.of("logs"));
+                    Files.writeString(Path.of("logs", "voxy-shader-dump.txt"), src);
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }

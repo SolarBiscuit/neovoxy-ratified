@@ -155,6 +155,10 @@ public class SSAO {
             }
         }
 
+        //1.47.5: window to NDC depth as the composite does it; the LOD target's overscan for the vanilla depth lookup
+        glUniform1i(8, AbstractRenderPipeline.clipZeroToOne());
+        if (this.isBetterSSAO) glUniform2f(9, viewport.overscan, viewport.overscan);
+
         glBindImageTexture(0, colourOut.id, 0, false,0, GL_READ_WRITE, GL_RGBA8);
         glBindTextureUnit(1, colourIn.id);
         glBindSampler(1,0);

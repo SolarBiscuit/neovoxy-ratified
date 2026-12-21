@@ -109,6 +109,7 @@ public class IrisShaderPatch {
                 case "GL_SRC_ALPHA_SATURATE" -> GL_SRC_ALPHA_SATURATE;
                 case "GL_SRC1_COLOR" -> GL_SRC1_COLOR;
                 case "GL_ONE_MINUS_SRC1_COLOR" -> GL_ONE_MINUS_SRC1_COLOR;
+                case "GL_SRC1_ALPHA" -> GL_SRC1_ALPHA;//1.47.5: was missing (the other three dual-source factors were there)
                 case "GL_ONE_MINUS_SRC1_ALPHA" -> GL_ONE_MINUS_SRC1_ALPHA;
                 default -> {
                     Logger.error("Unknown blend option " + type);
@@ -151,10 +152,16 @@ public class IrisShaderPatch {
                             state = null;
                         }
                         if (bs != null) {
-                            int[] v = bs.stream().mapToInt(BlendStateDeserializer::parseType).toArray();
-                            state = new BlendState(buffer, false, v[0], v[1], v[2], v[3]);
+                            if (bs.size() < 4) {//1.47.5: v[3] threw on a short array; treated like a short string
+                                state = new BlendState(buffer, true, -1, -1, -1, -1);
+                            } else {
+                                int[] v = bs.stream().mapToInt(BlendStateDeserializer::parseType).toArray();
+                                state = new BlendState(buffer, false, v[0], v[1], v[2], v[3]);
+                            }
                         }
-                        ret.put(buffer, state);
+                        if (state != null) {//1.47.5: a null entry made checkValid throw (state.buffer)
+                            ret.put(buffer, state);
+                        }
                     }
                     return ret;
                 }
@@ -186,7 +193,7 @@ public class IrisShaderPatch {
         public boolean skipShaderDepthHackFix;
         //public boolean deferTranslucentRendering;
         public String checkValid() {
-            if (this.blending != null) {
+            if (this.blending != null && this.translucentDrawBuffers != null) {//1.47.5: null read .length below
                 int i = 0;
                 for (BlendState state : this.blending.values()) {
                     if (state.buffer != -1 && (state.buffer<0||this.translucentDrawBuffers.length<=state.buffer)) {
@@ -480,7 +487,9 @@ public class IrisShaderPatch {
             patchData = null;
             Logger.error("Failed to parse patch data gson, dumping json",e);
             try {
-                Files.writeString(Path.of("JSON_DUMP.txt"), voxyPatchData);
+                //1.47.5: into logs/ beside the game log, not the working directory
+                Files.createDirectories(Path.of("logs"));
+                Files.writeString(Path.of("logs", "voxy-patch-dump.json"), voxyPatchData);
             } catch (IOException j) {
                 Logger.error("Failed to dump voxy patch json", j);
             }

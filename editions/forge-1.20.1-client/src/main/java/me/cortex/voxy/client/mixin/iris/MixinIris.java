@@ -18,7 +18,10 @@ public class MixinIris {
         try {
             return original.call(shaderPack, dim);
         } catch (ShaderLoadError e) {
-            Logger.error(e);
+            //1.47.5: null on purpose: Oculus 1.8.0 catches only around new IrisRenderingPipeline (a rethrow here crashes),
+            // so it falls back to its vanilla pipeline with a NullPointerException; the log says what it really was
+            Logger.error("The shader pack's voxy.json was rejected; Oculus will report a NullPointerException and fall back"
+                    + " to its vanilla pipeline. Cause: " + e.getMessage(), e);
             //The pack's voxy.json was rejected (parse/version error) and Oculus falls back to its vanilla pipeline: the
             // flag was set before parsing, and left on it made the pipeline factory wait for a patched pipeline forever
             me.cortex.voxy.client.iris.IrisShaderPatch.CURRENT_PACK_HAS_PATCH = false;

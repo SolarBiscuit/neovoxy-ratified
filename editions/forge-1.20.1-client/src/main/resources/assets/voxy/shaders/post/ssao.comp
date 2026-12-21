@@ -17,9 +17,19 @@ layout(location = 7) uniform mat4 sourceInvProj;
 layout(location = 3) uniform mat4 MVP;
 layout(location = 4) uniform mat4 invMVP;
 #endif
+//1.47.5: window depth is 0.5*ndc+0.5 without glClipControl (USE_ZERO_ONE_DEPTH is only the matrix shape): 2x depth error
+layout(location = 8) uniform int clipZeroToOne;
+#ifdef BETTER_SSAO
+//LOD target size relative to the screen (LodFrameShaping overscan, centred), 1 when not overscanned
+layout(location = 9) uniform vec2 lodToScreen;
+#endif
+
+float windowToNdcZ(float windowZ) {
+    return clipZeroToOne != 0 ? windowZ : windowZ * 2.0f - 1.0f;
+}
 
 vec3 rev3d(mat4 matrix, vec3 clip) {
-    vec4 view = matrix * vec4(SCREEN2NDC(clip),1.0);
+    vec4 view = matrix * vec4(clip.xy*2.0f-1.0f, windowToNdcZ(clip.z), 1.0);
     return view.xyz/view.w;
 }
 
@@ -54,7 +64,7 @@ vec4 reDeProject(vec3 pos) {
     }
 
     view.xy = view.xy*2.0f-1.0f;
-    view.z = SCREEN2NDC_DEPTH(depth);
+    view.z = windowToNdcZ(depth);
     view.w = 1.0;
     view = invMVP * view;
     return vec4(view.xyz/view.w, 1.0f);
@@ -128,8 +138,9 @@ vec2 r2(int n, vec2 seed) {
 
 vec2 r2(int n) { return r2(n, vec2(0.5)); }
 
+//1.47.5: downward faces (normal.y == -1) gave cross(up, normal) == 0 and normalize(0) == NaN
 mat3 get_tbn_matrix(vec3 normal) {
-    vec3 tangent = normal.y == 1.0
+    vec3 tangent = abs(normal.y) > 0.999
     ? vec3(1.0, 0.0, 0.0)
     : normalize(cross(vec3(0.0, 1.0, 0.0), normal));
     vec3 bitangent = normalize(cross(tangent, normal));
@@ -137,7 +148,9 @@ mat3 get_tbn_matrix(vec3 normal) {
 }
 
 vec2 clamp_length(vec2 a, float min, float max) {
-    return normalize(a)*clamp(length(a), min, max);
+    float len = length(a);
+    if (len <= 1e-6) return vec2(0.0);//normalize(0) is NaN
+    return a*(clamp(len, min, max)/len);
 }
 vec3 projProj(vec3 point) {
     vec4 aa = Proj*vec4(point,1);
@@ -195,11 +208,16 @@ float computeAO(vec3 uvDepth, vec3 worldNorm)
         }
         vec3 offset_view;// = rev3d(invProj, vec3(sample_uv, depth));
         if (depth == NEAR) {//Assume vanilla
-            depth = texture(sourceDepthTex, sample_uv).x;
+            //1.47.5: the vanilla depth is screen sized; the LOD target may be overscanned (centred) around it
+            vec2 vanillaUv = (sample_uv-0.5f)*lodToScreen+0.5f;
+            if (any(lessThan(vanillaUv, vec2(0.0f))) || any(greaterThan(vanillaUv, vec2(1.0f)))) {
+                continue;
+            }
+            depth = texture(sourceDepthTex, vanillaUv).x;
             if (depth == FAR) {
                 continue;
             }
-            offset_view = rev3d(sourceInvProj, vec3(sample_uv, depth));
+            offset_view = rev3d(sourceInvProj, vec3(vanillaUv, depth));
         } else {
             uint meta = uint(255.0f*texture(colourTex, sample_uv).w);
             if ((meta&(1<<6))==0) {
@@ -210,6 +228,9 @@ float computeAO(vec3 uvDepth, vec3 worldNorm)
         offset_view -= position_view;
 
         float slen = dot(offset_view,offset_view);
+        if (slen <= 1e-6f) {//inversesqrt(0) is Inf, and 0*Inf NaN
+            continue;
+        }
         /*
         //TODO THIS BUT IN WORLDSPACE CHECK
         if (slen>9.0f) {

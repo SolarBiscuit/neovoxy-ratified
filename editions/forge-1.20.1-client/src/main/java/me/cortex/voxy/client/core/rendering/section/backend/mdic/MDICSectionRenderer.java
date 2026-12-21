@@ -424,7 +424,8 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
 
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);//Barrier everything is needed
         glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
-        glMultiDrawElementsIndirectCountARB(GL_TRIANGLES, GL_UNSIGNED_SHORT, TRANSLUCENT_OFFSET*5*4, 4*4, Math.min(this.geometryManager.getSectionCount(), TRANSLUCENT_DRAW_COUNT), 0);
+        //1.47.5: draw count translucentCmdCount (byte 44), not translucentDrawCount (sections; split ones have several)
+        glMultiDrawElementsIndirectCountARB(GL_TRIANGLES, GL_UNSIGNED_SHORT, TRANSLUCENT_OFFSET*5*4, 11*4, TRANSLUCENT_DRAW_COUNT, 0);
         glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
         if (markStencil) {
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);

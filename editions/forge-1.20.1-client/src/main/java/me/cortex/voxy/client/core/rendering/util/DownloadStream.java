@@ -94,7 +94,7 @@ public class DownloadStream {
             this.offset += size;
         }
 
-        if (this.caddr + size > this.downloadBuffer.size()) {
+        if (addr + size > this.downloadBuffer.size()) {//1.47.5: the end of this request (caddr+size missed the earlier offset)
             throw new IllegalStateException();
         }
 

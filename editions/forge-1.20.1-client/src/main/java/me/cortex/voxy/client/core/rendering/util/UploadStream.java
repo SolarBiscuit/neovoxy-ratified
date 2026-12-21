@@ -50,7 +50,7 @@ public class UploadStream {
     }
 
     public long upload(GlBuffer buffer, long destOffset, long size) {
-        long addr = this.rawUploadAddress((int) size);
+        long addr = this.rawUploadAddress(Math.toIntExact(size));//1.47.5: throws above 2 GiB instead of wrapping
 
         this.uploadList.add(new UploadData(buffer, addr, destOffset, size));
 

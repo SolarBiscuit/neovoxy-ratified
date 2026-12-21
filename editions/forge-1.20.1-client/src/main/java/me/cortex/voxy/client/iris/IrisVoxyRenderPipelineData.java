@@ -163,47 +163,11 @@ public class IrisVoxyRenderPipelineData {
             return null;
         }
 
-        List<UniformWritingHolder>[] ordering = new List[]{new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>()};
-
-        //Creates an optimial struct layout for the uniforms
-        for (var uniform : uniforms) {
-            int order = getUniformOrdering(uniform.type);
-            ordering[order].add(uniform);
-        }
-
-        //Emit the ordering, note this is not optimial, but good enough, e.g. if have even number of align 2, emit that after align 4
-        int pos = 0;
+        //1.47.5 (H7): the layout rule lives in UniformBlockLayout (checked by T0); a mat3 got a padding word std140 does not have
+        var blockLayout = UniformBlockLayout.layout(uniforms, UniformWritingHolder::type);
         Int2ObjectLinkedOpenHashMap<UniformWritingHolder> layout = new Int2ObjectLinkedOpenHashMap<>();
-        for (var uniform : ordering[0]) {//Emit exact align 4
-            layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
-        }
-        if (!ordering[1].isEmpty() && (ordering[1].size()&1)==0) {
-            //Emit all the align 2 as there is an even number of them
-            for (var uniform : ordering[1]) {
-                layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
-            }
-            ordering[1].clear();
-        }
-        //Emit align 3
-        for (var uniform : ordering[2]) {//Emit size odd, alignment must be 4
-            layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
-            //We must get a size 1 to pad to align 4
-            if (!ordering[3].isEmpty()) {//Size 1
-                uniform = ordering[3].remove(0);
-                layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
-            } else {//Padding must be injected
-                pos += 1;
-            }
-        }
-
-        //Emit align 2
-        for (var uniform : ordering[1]) {
-            layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
-        }
-
-        //Emit align 1
-        for (var uniform : ordering[3]) {
-            layout.put(pos, uniform); pos += getSizeAndAlignment(uniform.type)>>5;
+        for (var slot : blockLayout.slots()) {
+            layout.put(slot.wordOffset(), slot.member());
         }
 
         if (layout.size()!=uniforms.size()) {
@@ -238,7 +202,7 @@ public class IrisVoxyRenderPipelineData {
         }
         // A std140 block is rounded up to vec4 alignment. Allocating the raw
         // member length made packs ending in scalars/vec2 read beyond our UBO.
-        int paddedSize = (pos + 3) & ~3;
+        int paddedSize = blockLayout.paddedWords();
         return new StructLayout(paddedSize*4, structLayout, updater);//*4 since each slot is 4 bytes
     }
 
@@ -309,28 +273,6 @@ public class IrisVoxyRenderPipelineData {
     }
 
 
-    private static int P(int size, int align) {
-        return size<<5|align;
-    }
-    private static int getSizeAndAlignment(UType type) {
-        return switch (type) {
-            case INT, FLOAT -> P(1,1);//Size, Alignment
-            case MAT3 -> P(4*3,4);//each vec3 column occupies a padded vec4 slot in std140
-            case MAT4 -> P(4*4,4);
-            case VEC2, VEC2I -> P(2,2);
-            case VEC3, VEC3I -> P(3,4);
-            case VEC4, VEC4I -> P(4,4);
-        };
-    }
-    private static int getUniformOrdering(UType type) {
-        return switch (type) {
-            case MAT4, VEC4, VEC4I -> 0;
-            case VEC2, VEC2I -> 1;
-            case VEC3, VEC3I, MAT3 -> 2;
-            case INT, FLOAT -> 3;
-        };
-    }
-
     public record UniformWritingHolder(String name, UType type, Long2ObjectFunction<LongConsumer> writingFactory) {
 
     }
@@ -344,14 +286,7 @@ public class IrisVoxyRenderPipelineData {
     }
 
     private static void writeZeroUniform(long ptr, UType type) {
-        int words = switch (type) {
-            case INT, FLOAT -> 1;
-            case VEC2, VEC2I -> 2;
-            case VEC3, VEC3I -> 3;
-            case VEC4, VEC4I -> 4;
-            case MAT3 -> 9;
-            case MAT4 -> 16;
-        };
+        int words = UniformBlockLayout.sizeWords(type);//1.47.5: 12 for a mat3 (3 padded columns), was 9
         boolean integer = type == UType.INT
                 || type == UType.VEC2I
                 || type == UType.VEC3I

@@ -3,12 +3,12 @@ package me.cortex.voxy.client.mixin.simplebackups;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.FileVisitor;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 
@@ -20,7 +20,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 @Pseudo
 @Mixin(targets = "de.melanx.simplebackups.BackupThread", remap = false)
 public abstract class MixinBackupThread {
-    @Redirect(
+    //1.47.5: @WrapOperation instead of an exclusive @Redirect, so another mod wrapping the same call still applies
+    @WrapOperation(
             method = "makeWorldBackup",
             at = @At(
                     value = "INVOKE",
@@ -28,9 +29,9 @@ public abstract class MixinBackupThread {
             ),
             require = 0
     )
-    private Path voxy$excludeLiveCache(Path worldRoot, FileVisitor<? super Path> visitor) throws IOException {
+    private Path voxy$excludeLiveCache(Path worldRoot, FileVisitor<? super Path> visitor, Operation<Path> original) throws IOException {
         Path voxyCache = worldRoot.resolve("voxy").normalize();
-        return Files.walkFileTree(worldRoot, new FileVisitor<>() {
+        return original.call(worldRoot, new FileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                 if (dir.normalize().equals(voxyCache)) {

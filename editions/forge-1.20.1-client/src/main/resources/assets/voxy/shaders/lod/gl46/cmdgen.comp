@@ -172,7 +172,10 @@ void main() {
                 uint distToCamera = (absRel.x+absRel.y+absRel.z)<<detail;
                 //The -1 is because we want 0 to TRANSLUCENT_WRITE_BASE, exclusive of ending, not inclusive (0->1023)
                 distToCamera = (TRANSLUCENT_WRITE_BASE-1)-min(distToCamera, (TRANSLUCENT_WRITE_BASE-1));
-                atomicAdd(translucentCommandData[distToCamera], 1);
+                //1.47.5: one slot per draw command (buildtranslucents splits buckets above QUAD_CHUNK), not per section
+                uint tCmds = cmdsFor(count);
+                atomicAdd(translucentCommandData[distToCamera], tCmds);
+                atomicAdd(translucentCmdCount, tCmds);
             }
             #ifdef HAS_STATISTICS
             totalQuads += count;

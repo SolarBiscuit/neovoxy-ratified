@@ -134,6 +134,7 @@ public class NodeCleaner {
             glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 2, this.outputBuffer.id, 4 * OUTPUT_COUNT, 8 * OUTPUT_COUNT);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, this.visibilityBuffer.id);
             glUniform1ui(0, this.visibilityId);
+            glUniform1ui(1, this.nodeManager.maxNodeCount - 2);//1.47.5: the fill value above, skipped by the transformer
 
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             glDispatchCompute(1, 1, 1);

@@ -27,7 +27,12 @@ public class ShaderLoader {
 
     private static final class ShaderLoadingParser {
         private static final Pattern IMPORT_PATTERN = Pattern.compile("#import <(?<namespace>.*):(?<path>.*)>");
-        public static List<String> parseRoot(ResourceLocation id) {
+        public static List<String> parseRoot(ResourceLocation id) { return parseRoot(id, new ArrayList<>()); }
+
+        //1.47.5: the import chain is kept so a cycle fails with its path instead of a StackOverflowError
+        private static List<String> parseRoot(ResourceLocation id, List<ResourceLocation> chain) {
+            if (chain.contains(id)) throw new IllegalArgumentException("Shader import cycle: " + chain + " -> " + id);
+            chain.add(id);
             List<String> out = new ArrayList<>();
             for (var line : toLines(loadShaderAsset(id))) {
                 if (line.startsWith("#version")) {
@@ -36,11 +41,12 @@ public class ShaderLoader {
                     var match = IMPORT_PATTERN.matcher(line);
                     if (!match.matches()) throw new IllegalArgumentException("Unknown import: " + line);
                     var iid = new ResourceLocation(match.group("namespace"), match.group("path"));
-                    out.addAll(parseRoot(iid));
+                    out.addAll(parseRoot(iid, chain));
                 } else {
                     out.add(line);
                 }
             }
+            chain.remove(chain.size() - 1);
             return out;
         }
 

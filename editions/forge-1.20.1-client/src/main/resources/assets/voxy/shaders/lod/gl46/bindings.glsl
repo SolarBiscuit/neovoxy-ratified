@@ -60,6 +60,8 @@ layout(binding = DRAW_COUNT_BUFFER_BINDING, std430) restrict buffer DrawCommandC
     uint temporalOpaqueDrawCount;
 
     DrawCommand cullDrawIndirectCommand;
+    //1.47.5: translucent draw commands, the translucent draw count (byte 44); a section can need several (QUAD_CHUNK)
+    uint translucentCmdCount;
 };
 #endif
 

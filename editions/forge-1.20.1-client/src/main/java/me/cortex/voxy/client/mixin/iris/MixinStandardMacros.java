@@ -32,6 +32,7 @@ public abstract class MixinStandardMacros {
                 define((List<StringPair>) list, "DISTANT_HORIZONS");
             }
         }
-        return ImmutableList.copyOf(list);
+        //1.47.5: through original, so other mods wrapping the same call (and the call itself) still run
+        return original.call(list);
     }
 }
