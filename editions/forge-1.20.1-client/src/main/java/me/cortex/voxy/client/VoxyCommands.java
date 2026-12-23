@@ -383,22 +383,20 @@ public class VoxyCommands {
 
     private static int reloadInstance(CommandContext<CommandSourceStack> ctx) {
         if (!reloadInstance()) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
+            sendErrorToPlayer(Component.literal("Voxy must be enabled in settings to use this"));
             return 1;
         }
         return 0;
     }
 
     public static boolean reloadInstance() {
-        var instance = (VoxyClientInstance)VoxyCommon.getInstance();
-        if (instance == null) return false;
+        if (VoxyCommon.getInstance() == null) return false;
         var wr = Minecraft.getInstance().levelRenderer;
         if (wr!=null) {
             ((IGetVoxyRenderSystem)wr).voxy$shutdownRenderer();
         }
 
         VoxyCommon.shutdownInstance();
-        System.gc();
         VoxyCommon.createInstance();
 
         var r = Minecraft.getInstance().levelRenderer;
@@ -601,81 +599,99 @@ public class VoxyCommands {
     }
 
     private static int verifyTLNs(CommandContext<CommandSourceStack> ctx, boolean attemptRepair) {
-        var instance = VoxyCommon.getInstance();
-        if (instance == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
-        }
-        if (Minecraft.getInstance().level == null) {
-            throw new IllegalStateException("How you even do this");
-        }
-        DebugUtils.verifyAllTopLevelNodes(WorldIdentifier.ofEngine(Minecraft.getInstance().level), attemptRepair);
+        var target = target();
+        if (target == null) return 1;
+        DebugUtils.verifyAllTopLevelNodes(target.engine, attemptRepair);
         return 0;
     }
 
+    private record Target(VoxyClientInstance instance, net.minecraft.client.multiplayer.ClientLevel level,
+                          me.cortex.voxy.common.world.WorldEngine engine) {}
 
-    private static int importDistantHorizons(CommandContext<CommandSourceStack> ctx) {
-        var instance = (VoxyClientInstance)VoxyCommon.getInstance();
-        if (instance == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
+    /** What a command works on, or null after telling the player why there is nothing. */
+    private static Target target() {
+        if (!(VoxyCommon.getInstance() instanceof VoxyClientInstance instance)) {
+            sendErrorToPlayer(Component.literal("Voxy must be enabled in settings to use this"));
+            return null;
         }
-        var dbFile = new File(ctx.getArgument("sqlDbPath", String.class));
-        if (!dbFile.exists()) {
-            return 1;
+        var level = Minecraft.getInstance().level;
+        if (level == null) {
+            sendErrorToPlayer(Component.literal("Join a world to use this"));
+            return null;
         }
-        if (dbFile.isDirectory()) {
-            dbFile = dbFile.toPath().resolve("DistantHorizons.sqlite").toFile();
-            if (!dbFile.exists()) {
-                return 1;
-            }
+        me.cortex.voxy.common.world.WorldEngine engine = null;
+        try {
+            engine = WorldIdentifier.ofEngine(level);
+        } catch (RuntimeException e) {
+            Logger.error("Could not open the LOD world for a command", e);
         }
-
-        File dbFile_ = dbFile;
-        var engine = WorldIdentifier.ofEngine(Minecraft.getInstance().level);
-        if (engine==null)return 1;
-        return instance.getImportManager().makeAndRunIfNone(engine, ()->
-                new DHImporter(dbFile_, engine, Minecraft.getInstance().level, instance.getServiceManager(), instance.savingServiceRateLimiter))?0:1;
+        if (engine == null) {
+            sendErrorToPlayer(Component.literal("This world has no open LOD storage, see latest.log"));
+            return null;
+        }
+        return new Target(instance, level, engine);
     }
 
-    private static boolean fileBasedImporter(File directory) {
-        var instance = (VoxyClientInstance)VoxyCommon.getInstance();
-        if (instance == null) {
-            return false;
+    /** A path as typed, relative ones from the game directory (not from where the launcher started Java). */
+    private static Path gamePath(String first, String... more) {
+        try {
+            Path path = Minecraft.getInstance().gameDirectory.toPath().resolve(first);
+            for (String part : more) path = path.resolve(part);
+            return path;
+        } catch (java.nio.file.InvalidPathException e) {
+            sendErrorToPlayer(Component.literal("Not a valid path: " + e.getInput()));
+            return null;
         }
+    }
 
-        var engine = WorldIdentifier.ofEngine(Minecraft.getInstance().level);
-        if (engine==null) return false;
-        return instance.getImportManager().makeAndRunIfNone(engine, ()->{
-            var importer = new WorldImporter(engine, Minecraft.getInstance().level, instance.getServiceManager(), instance.savingServiceRateLimiter);
+    private static int notFound(Path path) {
+        sendErrorToPlayer(Component.literal("Not found: " + path));
+        return 1;
+    }
+
+    private static int started(boolean started) {
+        if (started) return 0;
+        sendErrorToPlayer(Component.literal("Could not start the import: one is already running for this world, or the source could not be read (see latest.log)"));
+        return 1;
+    }
+
+    private static int importDistantHorizons(CommandContext<CommandSourceStack> ctx) {
+        var target = target();
+        if (target == null) return 1;
+        var path = gamePath(ctx.getArgument("sqlDbPath", String.class));
+        if (path == null) return 1;
+        if (Files.isDirectory(path)) path = path.resolve("DistantHorizons.sqlite");
+        if (!Files.isRegularFile(path)) return notFound(path);
+
+        File dbFile = path.toFile();
+        return started(target.instance.getImportManager().makeAndRunIfNone(target.engine, () ->
+                new DHImporter(dbFile, target.engine, target.level, target.instance.getServiceManager(), target.instance.savingServiceRateLimiter)));
+    }
+
+    private static int importRegions(Path directory) {
+        if (directory == null) return 1;
+        var target = target();
+        if (target == null) return 1;
+        if (!Files.isDirectory(directory)) return notFound(directory);
+        return started(target.instance.getImportManager().makeAndRunIfNone(target.engine, () -> {
+            var importer = new WorldImporter(target.engine, target.level, target.instance.getServiceManager(), target.instance.savingServiceRateLimiter);
             try {
-                importer.importRegionDirectoryAsync(directory);
+                importer.importRegionDirectoryAsync(directory.toFile());
             } catch (RuntimeException e) {
                 //The importer already owns a service, shut it down so it doesnt leak into instance shutdown
                 importer.shutdown();
                 throw e;
             }
             return importer;
-        });
+        }));
     }
 
     private static int importRaw(CommandContext<CommandSourceStack> ctx) {
-        if (VoxyCommon.getInstance() == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
-        }
-
-        return fileBasedImporter(new File(ctx.getArgument("path", String.class)))?0:1;
+        return importRegions(gamePath(ctx.getArgument("path", String.class)));
     }
 
     private static int importBobby(CommandContext<CommandSourceStack> ctx) {
-        if (VoxyCommon.getInstance() == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
-        }
-
-        var file = new File(".bobby").toPath().resolve(ctx.getArgument("world_name", String.class)).toFile();
-        return fileBasedImporter(file)?0:1;
+        return importRegions(gamePath(".bobby", ctx.getArgument("world_name", String.class)));
     }
 
     private static CompletableFuture<Suggestions> importWorldSuggester(CommandContext<CommandSourceStack> ctx, SuggestionsBuilder sb) {
@@ -730,109 +746,66 @@ public class VoxyCommands {
 
 
     private static int importCurrentWorldIn(CommandContext<CommandSourceStack> ctx) {
-        if (VoxyCommon.getInstance() == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
-        }
-
+        var level = Minecraft.getInstance().level;
         var localServer = Minecraft.getInstance().getSingleplayerServer();
-        if (localServer == null) {
-            sendErrorToPlayer(Component.translatable("You must be in single player to use this command"));
+        if (localServer == null || level == null) {
+            sendErrorToPlayer(Component.literal("You must be in single player to use this command"));
             return 1;
         }
-        var regionPath = DimensionType.getStorageFolder(Minecraft.getInstance().level.dimension(), localServer.getWorldPath(LevelResource.ROOT)).resolve("region");
-        if ((!regionPath.toFile().exists())||!regionPath.toFile().isDirectory()) {
-            sendErrorToPlayer(Component.translatable("Cannot find region folder for current dimension"));
-            return 1;
-        }
-        return fileBasedImporter(regionPath.toFile())?0:1;
+        return importRegions(DimensionType.getStorageFolder(level.dimension(), localServer.getWorldPath(LevelResource.ROOT)).resolve("region"));
     }
 
     private static int importWorld(CommandContext<CommandSourceStack> ctx) {
-        if (VoxyCommon.getInstance() == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
+        var level = Minecraft.getInstance().level;
+        if (level == null) {
+            sendErrorToPlayer(Component.literal("Join a world to use this"));
             return 1;
         }
-
-        var name = ctx.getArgument("world_name", String.class);
-        var file = new File("saves").toPath().resolve(name);
-        name = name.toLowerCase(Locale.ROOT);
-        if (name.endsWith("/")) {
-            name = name.substring(0, name.length()-1);
-        }
-        if (file.resolve("level.dat").toFile().exists()) {
-            var dimFile = DimensionType.getStorageFolder(Minecraft.getInstance().level.dimension(), file)
-                    .resolve("region")
-                    .toFile();
-            if (!dimFile.isDirectory()) return 1;
-            return fileBasedImporter(dimFile)?0:1;
+        var folder = gamePath("saves", ctx.getArgument("world_name", String.class));
+        if (folder == null) return 1;
+        if (Files.exists(folder.resolve("level.dat"))) {
             //We are in a world directory, so import the current dimension we are in
-            /*
-            for (var dim : new String[]{"overworld", "the_nether", "the_end"}) {//This is so annoying that you cant loop through all the dimensions
-                var id = ResourceKey.create(Registries.DIMENSION, Identifier.withDefaultNamespace(dim));
-                var dimPath = DimensionType.getStorageFolder(id, file);
-                dimPath = dimPath.resolve("region");
-                var dimFile = dimPath.toFile();
-                if (dimFile.isDirectory()) {//exists and is a directory
-                    if (!fileBasedImporter(dimFile)) {
-                        Logger.error("Failed to import dimension: " + id);
-                    }
-                }
-            }*/
-        } else {
-            if (!(name.endsWith("region"))) {
-                file = file.resolve("region");
-            }
-            return fileBasedImporter(file.toFile()) ? 0 : 1;
+            return importRegions(DimensionType.getStorageFolder(level.dimension(), folder).resolve("region"));
         }
+        String last = folder.getFileName() == null ? "" : folder.getFileName().toString().toLowerCase(Locale.ROOT);
+        return importRegions(last.endsWith("region") ? folder : folder.resolve("region"));
     }
 
     private static int importZip(CommandContext<CommandSourceStack> ctx) {
-        var zip =  new File(ctx.getArgument("zipPath", String.class));
         var innerDir = "region/";
         try {
             innerDir = ctx.getArgument("innerPath", String.class);
-        } catch (Exception e) {}
-
-        var instance = (VoxyClientInstance)VoxyCommon.getInstance();
-        if (instance == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
-            return 1;
+        } catch (IllegalArgumentException e) {
+            //Not given
         }
         String finalInnerDir = innerDir;
-
-        var engine = WorldIdentifier.ofEngine(Minecraft.getInstance().level);
-        if (engine != null) {
-            boolean started = instance.getImportManager().makeAndRunIfNone(engine, () -> {
-                var importer = new WorldImporter(engine, Minecraft.getInstance().level, instance.getServiceManager(), instance.savingServiceRateLimiter);
-                try {
-                    importer.importZippedRegionDirectoryAsync(zip, finalInnerDir);
-                } catch (RuntimeException e) {
-                    //Bad/unreadable zip, the importer already owns a service so shut it down
-                    importer.shutdown();
-                    throw e;
-                }
-                return importer;
-            });
-            if (!started) {
-                sendErrorToPlayer(Component.translatable("Could not start zip import (already importing, or the zip could not be read)"));
+        var zip = gamePath(ctx.getArgument("zipPath", String.class));
+        if (zip == null) return 1;
+        var target = target();
+        if (target == null) return 1;
+        if (!Files.isRegularFile(zip)) return notFound(zip);
+        return started(target.instance.getImportManager().makeAndRunIfNone(target.engine, () -> {
+            var importer = new WorldImporter(target.engine, target.level, target.instance.getServiceManager(), target.instance.savingServiceRateLimiter);
+            try {
+                importer.importZippedRegionDirectoryAsync(zip.toFile(), finalInnerDir);
+            } catch (RuntimeException e) {
+                //Bad/unreadable zip, the importer already owns a service so shut it down
+                importer.shutdown();
+                throw e;
             }
-            return started ? 0 : 1;
-        }
-        return 1;
+            return importer;
+        }));
     }
 
     private static int cancelImport(CommandContext<CommandSourceStack> ctx) {
-        var instance = (VoxyClientInstance)VoxyCommon.getInstance();
-        if (instance == null) {
-            sendErrorToPlayer(Component.translatable("Voxy must be enabled in settings to use this"));
+        var instance = VoxyCommon.getInstance() instanceof VoxyClientInstance client ? client : null;
+        var level = Minecraft.getInstance().level;
+        var world = instance == null || level == null ? null : WorldIdentifier.ofEngineNullable(level);
+        if (world == null || !instance.getImportManager().cancelImport(world)) {
+            sendErrorToPlayer(Component.literal("No import is running for this world"));
             return 1;
         }
-        var world = WorldIdentifier.ofEngineNullable(Minecraft.getInstance().level);
-        if (world != null) {
-            return instance.getImportManager().cancelImport(world)?0:1;
-        }
-        return 1;
+        return 0;
     }
 
     private static void sendErrorToPlayer(Component comp) {
