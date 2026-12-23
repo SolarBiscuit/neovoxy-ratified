@@ -487,9 +487,14 @@ public class ModelFactory {
 
     public void processUploads(long totalBudgetNanos) {
         this.bakery2.setupTexture();
-        var upload = this.uploadResults.poll();
-        if (upload==null) return;
         long deadline = System.nanoTime() + Math.max(0L, totalBudgetNanos);
+        //1.48.0 (M12): a biome colour table is sampled over several frames (every tinted model times every biome, in one
+        // frame that was a stutter whenever a new biome came in). Whatever was queued after it waits: its row numbers
+        // assume the new table. Until it is complete the old table stays in use
+        var partial = this.partialBiomeUpload;
+        if (partial != null && !partial.sample(deadline)) return;
+        var upload = partial != null ? partial : this.uploadResults.poll();
+        if (upload==null) return;
 
         // Texture uploads read from client memory; a pixel-unpack buffer left bound by another mod
         // would turn cAddr into a buffer offset, so make sure none is bound.
@@ -513,12 +518,17 @@ public class ModelFactory {
             // dropped that result: its model data and texture never reached the GPU, so those
             // blocks rendered black until a full renderer reload (world-join bake burst).
             while (true) {
+                if (upload instanceof BiomeUploadResult biomeUpload && !biomeUpload.sampled()) {
+                    this.partialBiomeUpload = biomeUpload;
+                    if (!biomeUpload.sample(deadline)) break;
+                }
                 int uploadedModel = upload instanceof ModelBakeResultUpload modelUpload ? modelUpload.modelId : -1;
                 try {
                     upload.upload(this.storage);
                     this.markModelUploaded(uploadedModel);
                 } finally {
                     upload.free();//Never leak the native buffers, even if the upload throws
+                    if (upload == this.partialBiomeUpload) this.partialBiomeUpload = null;
                 }
                 if (System.nanoTime() >= deadline) break;
                 upload = this.uploadResults.poll();
@@ -533,6 +543,8 @@ public class ModelFactory {
     }
 
     private static boolean loggedStrayUnpackBuffer;
+    //Polled from uploadResults but not uploaded yet. Set by the render thread; the queue checks read it from others
+    private volatile BiomeUploadResult partialBiomeUpload;
 
     private interface ResultUploader {
         void upload(ModelStore store);
@@ -1119,6 +1131,27 @@ public class ModelFactory {
             this.fullResample = fullResample;
         }
 
+        private int sampledModels;
+        private BiomeBlendPalette.Snapshot known;
+
+        boolean sampled() {
+            return this.sampledModels == this.modelSnapshot.size();
+        }
+
+        /** Render thread. Samples model rows until the deadline (at least one); true when all are done. */
+        boolean sample(long deadline) {
+            if (this.sampled()) return true;
+            if (this.known == null && !this.fullResample && this.palette != null) this.known = this.palette.snapshot();
+            LodTintCache.primePolytoneY();
+            do {
+                var entry = this.modelSnapshot.get(this.sampledModels);
+                fillBiomeColourBuffer(this.biomeColourBuffer.address + (long) this.sampledModels * this.stride * 4L,
+                        entry.right(), this.biomeSnapshot, this.known, entry.left());
+                this.sampledModels++;
+            } while (!this.sampled() && System.nanoTime() < deadline);
+            return this.sampled();
+        }
+
         public void upload(ModelStore store) {
             store.ensureColourCapacity(BIOME_ROW_BASE * 4L + this.biomeColourBuffer.size);
             //Read the colour buffer only after a possible resize
@@ -1126,7 +1159,6 @@ public class ModelFactory {
         }
 
         public void upload(GlBuffer modelBuffer, GlBuffer modelColourBuffer) {
-            fillBiomeColourBuffer(this);
             if (this.palette != null) {
                 this.palette.mirrorRebuild(this.modelBiomeIndexPairs.address, this.modelSnapshot.size(),
                         this.biomeColourBuffer.address, (int) (this.biomeColourBuffer.size / 4), this.stride);
@@ -1336,17 +1368,6 @@ public class ModelFactory {
                 }
             }
             MemoryUtil.memPutInt(ptr + (i * 4L), colour);
-        }
-    }
-
-    private static void fillBiomeColourBuffer(BiomeUploadResult result) {
-        var known = result.fullResample || result.palette == null ? null : result.palette.snapshot();
-        LodTintCache.primePolytoneY();
-        int i = 0;
-        for (var entry : result.modelSnapshot) {
-            int biomeIndex = (i++) * result.stride;
-            long clrUploadPtr = result.biomeColourBuffer.address + biomeIndex * 4L;
-            fillBiomeColourBuffer(clrUploadPtr, entry.right(), result.biomeSnapshot, known, entry.left());
         }
     }
 
@@ -1717,6 +1738,10 @@ public class ModelFactory {
         while ((upload = this.uploadResults.poll()) != null) {
             upload.free();
         }
+        if (this.partialBiomeUpload != null) {
+            this.partialBiomeUpload.free();
+            this.partialBiomeUpload = null;
+        }
     }
 
     public int getBakedCount() {
@@ -1725,14 +1750,14 @@ public class ModelFactory {
 
     /** Same as {@code getInflightCount() == 0} without counting the linked queues (each size() walks the whole queue). */
     public boolean areQueuesEmpty() {
-        return this.blockStatesInFlight.isEmpty() && this.uploadResults.isEmpty()
+        return this.blockStatesInFlight.isEmpty() && this.uploadResults.isEmpty() && this.partialBiomeUpload == null
                 && this.biomeQueue.isEmpty() && this.bakeQueue.isEmpty();
     }
 
     public int getInflightCount() {
         //TODO replace all of this with an atomic?
         int size = this.blockStatesInFlight.size();
-        size += this.uploadResults.size();
+        size += this.uploadResults.size() + (this.partialBiomeUpload == null ? 0 : 1);
         size += this.biomeQueue.size();
         size += this.bakeQueue.size();
         return size;
