@@ -2,6 +2,23 @@
 
 Bump `mod_version` before each jar rebuild: +0.0.1 per change, +0.1.0 for 500+ changed lines.
 
+## 1.48.0-alpha (Forge 1.20.1 edition, 2026-12-23)
+25 to 40 % fewer LOD sections are drawn, 5 to 10 driver queries a frame instead of about 85, and about 60 % less garbage.
+The frame rate on the test PC (RTX 2080 Ti, small views) did not change measurably.
+- Fixed: LODs with only sky behind them (floating islands, tall builds, everything for a moment after a teleport or a
+  renderer reload) were culled (C2).
+- Fixed: fog wiped out additive light on LODs (H4), band water was dithered with one option combination (H5), and the
+  LODs' own fog popped in after weather fog (H9).
+- Changed: far fewer driver queries, uploads and barriers per frame (M1-M7, M26); smaller GPU buffers (M16).
+- Changed: biome blending and biome colour updates no longer cause spikes (M12, M13); saving never runs on the render or
+  server thread (M14); Create LODs load, capture and bake within a time budget (M25).
+- Changed: less memory: section arrays scale with the heap (M28), the block atlas copy goes with the session (M15), and a
+  renderer that fails to start frees what it had made (M16).
+- Fixed: an exception could leave a lock held and stop LOD building (M8); two tints could get mixed up (M29).
+- Fixed: commands that did nothing now say why (L3); Apply reloads the renderer once (L4).
+- Changed: Xaero sync holds World Map's locks for less time (H21); Distant Horizons imports read in parallel (H23).
+- New: optional TLS and login for the Redis storage, off by default.
+
 ## 1.47.8-alpha (Forge 1.20.1 edition, 2026-12-23)
 - Changed: coarse LODs keep the coast's land edge and forests keep their trees at a distance (H12). Applies to LODs built
   from now on; delete a world's `voxy` folder to rebuild the old ones.

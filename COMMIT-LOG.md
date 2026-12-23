@@ -5,6 +5,40 @@ One commit message per built version, newest first, ready to paste. Nothing here
 ## 2026-12-23
 
 ```
+1.48.0-alpha: version and changelog
+```
+
+- `1d0306dd` 1.48.0-alpha: optional TLS and login for the Redis storage
+- `34ec7362` 1.48.0-alpha: Distant Horizons import with a connection per worker (H23)
+- `9623d99d` 1.48.0-alpha: map tiles are built outside World Map's locks (H21)
+- `40a8a670` 1.48.0-alpha: one renderer reload per Apply (L4)
+- `aa80e0bd` 1.48.0-alpha: commands say why they did nothing (L3)
+- `a8b451f1` 1.48.0-alpha: Create LODs: less work per tick, no freeze on dimension changes (M25)
+- `e6810ccb` 1.48.0-alpha: the block atlas copy goes with the session (M15)
+- `97969ff2` 1.48.0-alpha: biome blending from summed-area tables (M13)
+- `275db63a` 1.48.0-alpha: biome colours are sampled over several frames (M12)
+- `b6e6317a` 1.48.0-alpha: no hash clashes between tints, safer lookups (M29)
+- `80f8d8e2` 1.48.0-alpha: no saving on the game's threads, idle worlds close outside the lock (M14)
+- `94489a2c` 1.48.0-alpha: chunk generation copies each section once (M11)
+- `ce313fae` 1.48.0-alpha: locks are released when something throws (M8)
+- `cfdaa662` 1.48.0-alpha: small leaks and stale values (L7)
+- `268839eb` 1.48.0-alpha: nothing leaks when the LOD renderer cannot be created (M16)
+- `e4579d44` 1.48.0-alpha: lighter tracked objects, smaller array cache on small heaps (M28)
+- `f315810b` 1.48.0-alpha: leaf rotations are uploaded once, two barriers less (M6)
+- `9ba2c94b` 1.48.0-alpha: texture unit 6 and the active unit are put back (M7)
+- `f9eb32d5` 1.48.0-alpha: the water blend restores from GlStateManager's cache (M2)
+- `4498d024` 1.48.0-alpha: compatibility renderers set the pipeline state, no read back (M26)
+- `a9a7ff0e` 1.48.0-alpha: SSAO uses the depth texture it is given (M3)
+- `956065ab` 1.48.0-alpha: buffer bindings are not read back every frame (M1)
+- `88a412bc` 1.48.0-alpha: section keys and normals at the edges (M27)
+- `d5d4aa07` 1.48.0-alpha: the LODs' own fog fades back in after weather fog (H9)
+- `7539faae` 1.48.0-alpha: one decision about band water for both passes (H5)
+- `f42adcbf` 1.48.0-alpha: fog no longer erases additive light on LODs (H4)
+- `695e09c2` 1.48.0-alpha: fewer depth reads in the HiZ test and behind leaves (M5)
+- `38ddf218` 1.48.0-alpha: one framebuffer per HiZ level (M4)
+- `310a2af8` 1.48.0-alpha: HiZ culling keeps what stands against the sky (C2)
+
+```
 1.47.8-alpha: version and changelog
 ```
 
