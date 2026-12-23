@@ -1,6 +1,5 @@
 package me.cortex.voxy.client.compat;
 
-import com.mojang.blaze3d.platform.GlStateManager;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.common.Logger;
@@ -9,16 +8,16 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.lwjgl.opengl.GL11C.*;
-import static org.lwjgl.opengl.GL13C.*;
-import static org.lwjgl.opengl.GL14C.*;
-import static org.lwjgl.opengl.GL20C.*;
-import static org.lwjgl.opengl.GL30C.GL_VERTEX_ARRAY_BINDING;
+import static org.lwjgl.opengl.GL20C.glUseProgram;
+import static org.lwjgl.opengl.GL30C.glBindVertexArray;
+import static org.lwjgl.opengl.GL33C.glBindSampler;
+import static org.lwjgl.opengl.GL45C.glBindTextureUnit;
 
 public final class LodPipelineHooks {
     public interface Renderer {
         /**
          * Called every frame before anything else: false when {@link #render} would draw nothing. When no renderer has
-         * work the GL state is neither read nor restored (about 15 driver queries).
+         * work the GL state is not touched either.
          */
         default boolean prepare(Viewport<?> viewport) {
             return true;
@@ -41,7 +40,7 @@ public final class LodPipelineHooks {
 
     private static final List<Renderer> RENDERERS = new CopyOnWriteArrayList<>();
     private static final List<Renderer> READY = new java.util.ArrayList<>();//Render thread, this frame's
-    private static boolean errored;
+    private static final java.util.Set<Renderer> FAILED = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
     private LodPipelineHooks() {}
 
@@ -57,63 +56,44 @@ public final class LodPipelineHooks {
             try {
                 if (renderer.prepare(viewport)) ready.add(renderer);
             } catch (Throwable e) {
-                logOnce(e);
+                failed(renderer, e);
             }
         }
         if (ready.isEmpty()) return;
-        renderStateGuarded(() -> {
-            for (Renderer renderer : ready) {
-                try {
-                    renderer.render(pipeline, viewport, depthFunc);
-                } catch (Throwable e) {
-                    logOnce(e);
-                }
+        for (int i = 0; i < ready.size(); i++) {
+            Renderer renderer = ready.get(i);
+            try {
+                renderer.render(pipeline, viewport, depthFunc);
+            } catch (Throwable e) {
+                failed(renderer, e);
             }
-        });
+        }
+        ready.clear();
+        restorePipelineState(depthFunc);
     }
 
-    private static void logOnce(Throwable e) {
-        if (!errored) {
-            errored = true;
-            Logger.error("LOD compatibility renderer failed (logged once)", e);
+    private static void failed(Renderer renderer, Throwable e) {
+        //1.48.0 (M26): once per renderer. One flag for all of them kept every later renderer's failure out of the log
+        if (FAILED.add(renderer)) {
+            Logger.error("LOD compatibility renderer " + renderer.getClass().getSimpleName() + " failed (logged once)", e);
         }
     }
 
-    private static void renderStateGuarded(Runnable body) {
-        int program = glGetInteger(GL_CURRENT_PROGRAM);
-        int vao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
-        int activeTexture = glGetInteger(GL_ACTIVE_TEXTURE);
-        int[] textures = new int[2];
-        for (int unit = 0; unit < textures.length; unit++) {
-            glActiveTexture(GL_TEXTURE0 + unit);
-            textures[unit] = glGetInteger(GL_TEXTURE_BINDING_2D);
-        }
-        glActiveTexture(activeTexture);
-        boolean depthTest = glIsEnabled(GL_DEPTH_TEST);
-        int depthFunc = glGetInteger(GL_DEPTH_FUNC);
-        boolean depthMask = glGetInteger(GL_DEPTH_WRITEMASK) != 0;
-        boolean cull = glIsEnabled(GL_CULL_FACE);
-        boolean blend = glIsEnabled(GL_BLEND);
-        int blendSrcRgb = glGetInteger(GL_BLEND_SRC_RGB);
-        int blendDstRgb = glGetInteger(GL_BLEND_DST_RGB);
-        int blendSrcAlpha = glGetInteger(GL_BLEND_SRC_ALPHA);
-        int blendDstAlpha = glGetInteger(GL_BLEND_DST_ALPHA);
-        try {
-            body.run();
-        } finally {
-            for (int unit = 0; unit < textures.length; unit++) {
-                glActiveTexture(GL_TEXTURE0 + unit);
-                glBindTexture(GL_TEXTURE_2D, textures[unit]);
-            }
-            glActiveTexture(activeTexture);
-            GlStateManager._glUseProgram(program);
-            GlStateManager._glBindVertexArray(vao);
-            if (depthTest) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-            glDepthFunc(depthFunc);
-            glDepthMask(depthMask);
-            if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-            if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-            glBlendFuncSeparate(blendSrcRgb, blendDstRgb, blendSrcAlpha, blendDstAlpha);
-        }
+    /**
+     * The state the LOD pipeline runs in at this point, whatever the renderers did. 1.48.0 (M26): set, not read before
+     * and put back: 13 driver queries a frame for values the pipeline itself had just set.
+     */
+    private static void restorePipelineState(int depthFunc) {
+        glUseProgram(0);
+        glBindVertexArray(0);
+        glBindTextureUnit(0, 0);
+        glBindTextureUnit(1, 0);
+        glBindSampler(0, 0);
+        glBindSampler(1, 0);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(depthFunc);
+        glDepthMask(true);
+        glEnable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
     }
 }
