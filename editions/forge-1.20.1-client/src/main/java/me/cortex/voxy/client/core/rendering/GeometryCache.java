@@ -21,18 +21,24 @@ public class GeometryCache {
 
     //Puts the section into the cache
     public void put(BuiltSection section) {
+        BuiltSection prev;
+        //1.48.0 (M8): unlocked in finally (a throw here blocked every later mesh), and the entry just added always stays: a
+        // mesh as large as the cache evicted itself and handed its freed buffer on
         this.lock.lock();
-        var prev = this.cache.put(section.position, section);
-        this.currentSize += section.geometryBuffer.size;
-        if (prev != null) {
-            this.currentSize -= prev.geometryBuffer.size;
+        try {
+            prev = this.cache.putAndMoveToLast(section.position, section);
+            this.currentSize += section.geometryBuffer.size;
+            if (prev != null) {
+                this.currentSize -= prev.geometryBuffer.size;
+            }
+            while (this.maxCombinedSize <= this.currentSize && this.cache.size() > 1) {
+                var entry = this.cache.removeFirst();
+                this.currentSize -= entry.geometryBuffer.size;
+                entry.free();
+            }
+        } finally {
+            this.lock.unlock();
         }
-        while (this.maxCombinedSize <= this.currentSize) {
-            var entry = this.cache.removeFirst();
-            this.currentSize -= entry.geometryBuffer.size;
-            entry.free();
-        }
-        this.lock.unlock();
         if (prev != null) {
             prev.free();
         }
@@ -40,12 +46,15 @@ public class GeometryCache {
 
     public BuiltSection remove(long position) {
         this.lock.lock();
-        var section = this.cache.remove(position);
-        if (section != null) {
-            this.currentSize -= section.geometryBuffer.size;
+        try {
+            var section = this.cache.remove(position);
+            if (section != null) {
+                this.currentSize -= section.geometryBuffer.size;
+            }
+            return section;
+        } finally {
+            this.lock.unlock();
         }
-        this.lock.unlock();
-        return section;
     }
 
     public void clear(long position) {
@@ -57,8 +66,12 @@ public class GeometryCache {
 
     public void free() {
         this.lock.lock();
-        this.cache.values().forEach(BuiltSection::free);
-        this.cache.clear();
-        this.lock.unlock();
+        try {
+            this.cache.values().forEach(BuiltSection::free);
+        } finally {
+            this.cache.clear();
+            this.currentSize = 0;
+            this.lock.unlock();
+        }
     }
 }

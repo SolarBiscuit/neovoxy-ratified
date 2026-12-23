@@ -43,13 +43,12 @@ public class SectionUpdateRouter implements ISectionWatcher {
         int idx = getSliceIndex(position);
         var set = this.slices[idx];
         var lock = this.locks[idx];
-        byte delta = 0;
-        {
-            long stamp = lock.readLock();
+        byte delta;
+        //1.48.0 (M8): unlocked in finally, like unwatch
+        long stamp = lock.readLock();
+        try {
             byte current = set.getOrDefault(position, (byte) 0);
-            delta = (byte) (current&types);
-            current |= (byte) types;
-            delta ^= (byte) (current&types);
+            delta = (byte) (~current&types);//the types this adds
             if (delta != 0) {//Was change
                 long ws = lock.tryConvertToWriteLock(stamp);
                 if (ws == 0) {
@@ -57,16 +56,15 @@ public class SectionUpdateRouter implements ISectionWatcher {
                     stamp = lock.writeLock();
                     //We need to recompute as we failed to acquire an immediate write lock
                     current = set.getOrDefault(position, (byte) 0);
-                    delta = (byte) (current&types);
-                    current |= (byte) types;
-                    delta ^= (byte) (current&types);
-                    if (delta != 0)
-                        set.put(position, current);
+                    delta = (byte) (~current&types);
                 } else {
                     stamp = ws;
-                    set.put(position, current);
+                }
+                if (delta != 0) {
+                    set.put(position, (byte) (current|types));
                 }
             }
+        } finally {
             lock.unlock(stamp);
         }
         if (((delta&types)&UPDATE_TYPE_BLOCK_BIT)!=0) {
@@ -128,9 +126,11 @@ public class SectionUpdateRouter implements ISectionWatcher {
         var set = this.slices[idx];
         var lock = this.locks[idx];
         long stamp = lock.readLock();
-        int ret = set.getOrDefault(position, (byte) 0);
-        lock.unlockRead(stamp);
-        return ret;
+        try {
+            return set.getOrDefault(position, (byte) 0);
+        } finally {
+            lock.unlockRead(stamp);
+        }
     }
 
     public void forwardEvent(WorldSection section, int type) {
@@ -141,8 +141,12 @@ public class SectionUpdateRouter implements ISectionWatcher {
         var lock = this.locks[idx];
 
         long stamp = lock.readLock();
-        byte types = (byte) (set.getOrDefault(position, (byte) 0)&type);
-        lock.unlockRead(stamp);
+        byte types;
+        try {
+            types = (byte) (set.getOrDefault(position, (byte) 0)&type);
+        } finally {
+            lock.unlockRead(stamp);
+        }
 
         if (types!=0) {
             if ((types&WorldEngine.UPDATE_TYPE_CHILD_EXISTENCE_BIT)!=0) {
@@ -159,12 +163,15 @@ public class SectionUpdateRouter implements ISectionWatcher {
         var positions = new it.unimi.dsi.fastutil.longs.LongArrayList();
         for (int i = 0; i < SLICES; i++) {
             long stamp = this.locks[i].readLock();
-            for (var e : this.slices[i].long2ByteEntrySet()) {
-                if ((e.getByteValue()&UPDATE_TYPE_BLOCK_BIT)!=0) {
-                    positions.add(e.getLongKey());
+            try {
+                for (var e : this.slices[i].long2ByteEntrySet()) {
+                    if ((e.getByteValue()&UPDATE_TYPE_BLOCK_BIT)!=0) {
+                        positions.add(e.getLongKey());
+                    }
                 }
+            } finally {
+                this.locks[i].unlockRead(stamp);
             }
-            this.locks[i].unlockRead(stamp);
         }
         for (int i = 0; i < positions.size(); i++) {
             this.renderMeshGen.accept(positions.getLong(i));
@@ -178,8 +185,12 @@ public class SectionUpdateRouter implements ISectionWatcher {
         var lock = this.locks[idx];
 
         long stamp = lock.readLock();
-        byte types = set.getOrDefault(position, (byte) 0);
-        lock.unlockRead(stamp);
+        byte types;
+        try {
+            types = set.getOrDefault(position, (byte) 0);
+        } finally {
+            lock.unlockRead(stamp);
+        }
         if ((types&UPDATE_TYPE_BLOCK_BIT)!=0) {
             this.renderMeshGen.accept(position);
         }

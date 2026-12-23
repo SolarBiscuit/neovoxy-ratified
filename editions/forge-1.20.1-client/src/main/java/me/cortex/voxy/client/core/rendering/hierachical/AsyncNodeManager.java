@@ -257,18 +257,19 @@ public class AsyncNodeManager {
         {
             LongOpenHashSet add = null;
             LongOpenHashSet rem = null;
-            long stamp = this.tlnLock.writeLock();
-
-            if (!this.tlnAdd.isEmpty()) {
-                add = new LongOpenHashSet(this.tlnAdd);
-                this.tlnAdd.clear();
+            long stamp = this.tlnLock.writeLock();//1.48.0 (M8): unlocked in finally, the render thread waits on this lock
+            try {
+                if (!this.tlnAdd.isEmpty()) {
+                    add = new LongOpenHashSet(this.tlnAdd);
+                    this.tlnAdd.clear();
+                }
+                if (!this.tlnRem.isEmpty()) {
+                    rem = new LongOpenHashSet(this.tlnRem);
+                    this.tlnRem.clear();
+                }
+            } finally {
+                this.tlnLock.unlockWrite(stamp);
             }
-            if (!this.tlnRem.isEmpty()) {
-                rem = new LongOpenHashSet(this.tlnRem);
-                this.tlnRem.clear();
-            }
-
-            this.tlnLock.unlockWrite(stamp);
             int work = 0;
             if (rem != null) {
                 var iter = rem.longIterator();
@@ -829,35 +830,41 @@ public class AsyncNodeManager {
     public void addTopLevel(long section) {//Only called from render thread
         if (!this.running) throw new IllegalStateException("Not running");
         long stamp = this.tlnLock.writeLock();
-        int state = 0;
-        if (!this.tlnRem.remove(section)) {
-            state += this.tlnAdd.add(section)?1:0;
-        } else {
-            state -= 1;
-        }
-        if (state != 0) {
-            if (this.workCounter.getAndAdd(state) == 0) {
-                LockSupport.unpark(this.thread);
+        try {
+            int state = 0;
+            if (!this.tlnRem.remove(section)) {
+                state += this.tlnAdd.add(section)?1:0;
+            } else {
+                state -= 1;
             }
+            if (state != 0) {
+                if (this.workCounter.getAndAdd(state) == 0) {
+                    LockSupport.unpark(this.thread);
+                }
+            }
+        } finally {
+            this.tlnLock.unlockWrite(stamp);
         }
-        this.tlnLock.unlockWrite(stamp);
     }
 
     public void removeTopLevel(long section) {//Only called from render thread
         if (!this.running) throw new IllegalStateException("Not running");
         long stamp = this.tlnLock.writeLock();
-        int state = 0;
-        if (!this.tlnAdd.remove(section)) {
-            state += this.tlnRem.add(section)?1:0;
-        } else {
-            state -= 1;
-        }
-        if (state != 0) {
-            if (this.workCounter.getAndAdd(state) == 0) {
-                LockSupport.unpark(this.thread);
+        try {
+            int state = 0;
+            if (!this.tlnAdd.remove(section)) {
+                state += this.tlnRem.add(section)?1:0;
+            } else {
+                state -= 1;
             }
+            if (state != 0) {
+                if (this.workCounter.getAndAdd(state) == 0) {
+                    LockSupport.unpark(this.thread);
+                }
+            }
+        } finally {
+            this.tlnLock.unlockWrite(stamp);
         }
-        this.tlnLock.unlockWrite(stamp);
     }
 
     //==================================================================================================================
