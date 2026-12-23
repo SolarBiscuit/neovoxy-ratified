@@ -181,7 +181,7 @@ public final class HizBench {
     private static void shot(String what) {
         if (cycle != 0) return;//one matched pair per view is enough
         var mc = Minecraft.getInstance();
-        Screenshot.grab(mc.gameDirectory, folder + "/" + what + "_" + (CullingDebug.hizWindowDepth ? "hizfix" : "normal") + ".png",
+        Screenshot.grab(mc.gameDirectory, folder + "/" + what + "_" + (CullingDebug.hizWindowDepth ? "normal" : "hizold") + ".png",
                 mc.getMainRenderTarget(), message -> {
                 });
     }
@@ -216,8 +216,8 @@ public final class HizBench {
         for (Phase p : new Phase[]{Phase.STILL, Phase.SWEEP}) {
             double[] normal = means(false, p);
             double[] fix = means(true, p);
-            lines.add(row("normal", p, normal));
-            lines.add(row("hizfix", p, fix));
+            lines.add(row("hizold", p, normal));
+            lines.add(row("normal", p, fix));
             lines.add(String.format(Locale.ROOT, "delta   %-6s      %+6.1f%%  %+6.1f%%  %+6.1f%%     %+6.1f%%     %+6.1f%%    %+6.1f%%",
                     p.name().toLowerCase(Locale.ROOT), pct(normal[1], fix[1]), pct(normal[2], fix[2]), pct(normal[3], fix[3]),
                     pct(normal[4], fix[4]), pct(normal[5], fix[5]), pct(normal[6], fix[6])));
@@ -227,7 +227,7 @@ public final class HizBench {
             out.write("cycle,mode,phase,fps,gpuMs,quads,visibleSections,renderSections,traversed");
             out.newLine();
             for (Sample s : samples) {
-                out.write(String.format(Locale.ROOT, "%d,%s,%s,%d,%.3f,%d,%d,%d,%d", s.cycle, s.fix ? "hizfix" : "normal",
+                out.write(String.format(Locale.ROOT, "%d,%s,%s,%d,%.3f,%d,%d,%d,%d", s.cycle, s.fix ? "normal" : "hizold",
                         s.phase.name().toLowerCase(Locale.ROOT), s.fps, s.gpuMs, s.quads, s.visible, s.rendered, s.traversed));
                 out.newLine();
             }

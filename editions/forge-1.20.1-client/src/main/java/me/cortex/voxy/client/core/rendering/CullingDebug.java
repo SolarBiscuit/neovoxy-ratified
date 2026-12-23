@@ -15,20 +15,21 @@ public final class CullingDebug {
     //Run HiZ, traversal and command generation every frame instead of reusing them while the scene is unchanged
     public static volatile boolean disableCullingReuse;
     //Traversal: compare node depth with the HiZ in window depth (0.5*ndc+0.5 without glClipControl) instead of raw NDC.
-    // Under evaluation (/voxy debug culling hizfix, /voxy debug hizbench); off = the behaviour Voxy always had on 1.20.1
-    public static volatile boolean hizWindowDepth;
+    // On since 1.48.0 (C2). Off (/voxy debug culling hizold) = the test before it, which hid a node only behind something
+    // at most half as far away
+    public static volatile boolean hizWindowDepth = true;
 
     private CullingDebug() {
     }
 
     public static String describe() {
-        if (!disableHiz && !disableRasterCull && !disableChunkBoundMask && !disableCullingReuse && !hizWindowDepth) return "normal";
+        if (!disableHiz && !disableRasterCull && !disableChunkBoundMask && !disableCullingReuse && hizWindowDepth) return "normal";
         StringBuilder sb = new StringBuilder();
         if (disableHiz) sb.append("HiZ off ");
         if (disableRasterCull) sb.append("raster occlusion off ");
         if (disableChunkBoundMask) sb.append("chunk mask off ");
         if (disableCullingReuse) sb.append("culling reuse off ");
-        if (hizWindowDepth) sb.append("HiZ window-depth fix ");
+        if (!hizWindowDepth) sb.append("HiZ depth test from before 1.48.0 ");
         return sb.toString().trim();
     }
 }

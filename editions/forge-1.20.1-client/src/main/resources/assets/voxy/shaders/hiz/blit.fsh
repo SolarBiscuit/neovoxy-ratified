@@ -12,10 +12,6 @@ layout(location=0) out vec4 colour;
 // needs no base/max level changes between levels (reading level n-1 while writing n, separated by texture barriers)
 layout(location = 1) uniform int srcLevel;
 layout(location = 2) uniform ivec2 baseSize;
-
-float holePatched(float d) {
-    return d == FAR ? NEAR : d;//Patch holes (its very dodgy but should work :tm:)
-}
 #endif
 void main() {
     #ifdef EXPLICIT_LEVEL
@@ -31,10 +27,13 @@ void main() {
     ivec2 dstLast = max(srcSize >> 1, ivec2(1)) - 1;
     if (dst.x == dstLast.x) hi.x = srcSize.x - 1;
     if (dst.y == dstLast.y) hi.y = srcSize.y - 1;
-    float res = holePatched(texelFetch(depthTex, lo, lvl).r);
+    //1.48.0 (NVX-006): empty pixels stay FAR. They were turned into NEAR here, so a texel with nothing but sky in it said
+    // "everything behind me is hidden", and LOD sections with only sky behind them (floating islands, tall builds, the
+    // whole view right after a rebuild) were culled. Pixels vanilla owns are NEAR already (setup_stencil_depth.frag).
+    float res = NEAR;
     for (int y = lo.y; y <= hi.y; y++) {
         for (int x = lo.x; x <= hi.x; x++) {
-            res = REDUCTION(res, holePatched(texelFetch(depthTex, ivec2(x, y), lvl).r));
+            res = REDUCTION(res, texelFetch(depthTex, ivec2(x, y), lvl).r);
         }
     }
     #else

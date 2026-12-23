@@ -199,10 +199,11 @@ bool isCulledByHiz() {
     // projection; raw NDC z made a node count as hidden only when its occluder was at most half its distance away
     depthTestAgainst = depthTestAgainst*0.5f + 0.5f;
     #endif
-    //Zoomed-in only (lodCull.z, 0 otherwise): 16 steps of the 24-bit depth buffer, pulling the node towards the camera.
-    // Geometry at nearly the same depth as the node's front face (its own last-frame mesh, or a neighbour sharing the
-    // face) then can't count as occluding it through depth rounding, which zoom magnifies into visible holes
-    depthTestAgainst += CLOSER_SIGN * lodCull.z;
+    //Pulls the node towards the camera, so geometry at nearly the same depth as its front face (its own last-frame mesh,
+    // or a neighbour sharing the face) can't count as occluding it through depth rounding. 1.48.0: 8 steps of the 24-bit
+    // depth buffer always (0.06 blocks at 1000 blocks), now that the depths compared are the real ones; zoomed in
+    // (lodCull.z, 0 otherwise) 16, because zoom magnifies the rounding into visible holes
+    depthTestAgainst += CLOSER_SIGN * max(lodCull.z, 8.0f/16777215.0f);
 
     float pointSample = (NEAR*3.0f)-1.0f;
     //float pointSample2 = 0.0f;

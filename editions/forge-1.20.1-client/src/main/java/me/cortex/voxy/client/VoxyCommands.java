@@ -155,7 +155,7 @@ public class VoxyCommands {
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("nochunkmask").executes(ctx -> setCulling("nochunkmask")))
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("reuseoff").executes(ctx -> setCulling("reuseoff")))
                 .then(LiteralArgumentBuilder.<CommandSourceStack>literal("none").executes(ctx -> setCulling("none")))
-                .then(LiteralArgumentBuilder.<CommandSourceStack>literal("hizfix").executes(ctx -> setCulling("hizfix"))))
+                .then(LiteralArgumentBuilder.<CommandSourceStack>literal("hizold").executes(ctx -> setCulling("hizold"))))
             .then(LiteralArgumentBuilder.<CommandSourceStack>literal("census")
                 .executes(ctx -> {
                     for (String line : me.cortex.voxy.client.diag.QuadCensus.describe().split("\\R")) {
@@ -420,13 +420,13 @@ public class VoxyCommands {
         if (mode == null) {
             Minecraft.getInstance().gui.getChat().addMessage(Component.literal("Voxy culling: "
                     + me.cortex.voxy.client.core.rendering.CullingDebug.describe()
-                    + " (options: normal, nohiz, noraster, nochunkmask, reuseoff, none, hizfix)"));
+                    + " (options: normal, nohiz, noraster, nochunkmask, reuseoff, none, hizold)"));
             return 0;
         }
         boolean hiz = me.cortex.voxy.client.core.rendering.CullingDebug.disableHiz;
         boolean raster = me.cortex.voxy.client.core.rendering.CullingDebug.disableRasterCull;
         boolean windowDepth = me.cortex.voxy.client.core.rendering.CullingDebug.hizWindowDepth;
-        boolean newWindowDepth = mode.equals("hizfix");
+        boolean newWindowDepth = !mode.equals("hizold");
         me.cortex.voxy.client.core.rendering.CullingDebug.hizWindowDepth = newWindowDepth;
         boolean newHiz = mode.equals("nohiz") || mode.equals("none");
         boolean newRaster = mode.equals("noraster") || mode.equals("none");
