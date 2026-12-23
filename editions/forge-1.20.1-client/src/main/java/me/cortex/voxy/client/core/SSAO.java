@@ -132,12 +132,15 @@ public class SSAO {
 
     }
 
-    public void computeSSAO(Viewport<?> viewport, GlTexture colourOut, GlTexture colourIn, GlTexture baseDepthTex, int sourceFramebuffer) {
+    private final Matrix4f scratch = new Matrix4f();
+
+    /** @param sourceDepthTex vanilla's depth texture (1.48.0, M3: the caller has it; this asked the driver every frame) */
+    public void computeSSAO(Viewport<?> viewport, GlTexture colourOut, GlTexture colourIn, GlTexture baseDepthTex, int sourceDepthTex) {
         this.ssaoCompute.bind();
         //The matrices
         try (var stack = MemoryStack.stackPush()) {
             long ptr = stack.nmalloc(4*4*4);
-            var scratch = new Matrix4f();
+            var scratch = this.scratch;
             if (this.isBetterSSAO) {
                 viewport.projection.getToAddress(ptr);
                 nglUniformMatrix4fv(4, 1, false, ptr);//Proj
@@ -166,8 +169,7 @@ public class SSAO {
         glBindSampler(2, this.depthSampler);
 
         if (this.isBetterSSAO) {
-            int depthTexture = glGetNamedFramebufferAttachmentParameteri(sourceFramebuffer, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
-            glBindTextureUnit(3, depthTexture);
+            glBindTextureUnit(3, sourceDepthTex);
             glBindSampler(3, this.depthSampler);
         }
 

@@ -141,7 +141,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glBindFramebuffer(GL_FRAMEBUFFER, this.fb.framebuffer.id);
             return;
         }
-        this.ssao.computeSSAO(viewport, this.colourSSAOTex, this.colourTex, this.fb.getDepthTex(), sourceFrameBuffer);
+        this.ssao.computeSSAO(viewport, this.colourSSAOTex, this.colourTex, this.fb.getDepthTex(), this.sourceDepthTexture(sourceFrameBuffer));
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
                 | GL_FRAMEBUFFER_BARRIER_BIT
                 | GL_TEXTURE_FETCH_BARRIER_BIT);
