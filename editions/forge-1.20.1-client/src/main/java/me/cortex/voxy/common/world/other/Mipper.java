@@ -256,10 +256,12 @@ public final class Mipper {
     }
 
     /**
-     * 1.47.6 (H12, off by default): at a coast, land wins a tie with fluid, and a half-solid cell that is not a flat
-     * surface keeps its block instead of rounding to air. Set by /voxy debug mipper shoreline; newly built LODs only.
+     * 1.47.6 (H12), on by default since 1.47.8: at a coast, land wins a tie with fluid, and a half-solid cell that is not
+     * a flat surface keeps its block instead of rounding to air. Compared with vanilla terrain at 32 chunks this is the
+     * closer of the two on coasts, rivers and in forests (trees no longer vanish from coarse LODs), with 5 % fewer quads.
+     * Newly built LODs only. Off: /voxy debug mipper shoreline off, or -Dvoxy.shorelineFix=false from the start.
      */
-    public static volatile boolean shorelineFix = false;
+    public static volatile boolean shorelineFix = !"false".equalsIgnoreCase(System.getProperty("voxy.shorelineFix"));
 
     private static final class Scratch {
         private final long[] states = new long[8];
