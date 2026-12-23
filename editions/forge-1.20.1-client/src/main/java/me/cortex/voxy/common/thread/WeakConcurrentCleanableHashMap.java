@@ -64,22 +64,27 @@ public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
         //Build outside the bucket lock: a throwing (or slow) factory must never leave the bucket locked for every other
         // thread that hashes there. Only the owning thread uses its key, so nobody else can insert it meanwhile
         var v = valueOnAbsent.get();
+        V raced;
         lock.lock();
         try {
-            V raced = i2v.putIfAbsent(id, v);
-            if (raced != null) {
-                return raced;
-            }
-            this.k2iLock.lock();
-            try {
-                this.k2i.put(new WeakReference<>(key, this.cleanupQueue), id);
-            } finally {
-                this.k2iLock.unlock();
+            raced = i2v.putIfAbsent(id, v);
+            if (raced == null) {
+                this.k2iLock.lock();
+                try {
+                    this.k2i.put(new WeakReference<>(key, this.cleanupQueue), id);
+                } finally {
+                    this.k2iLock.unlock();
+                }
+                //1.47.8: inside the lock; a clear() between the insert and the count left the count one too high
+                this.count.incrementAndGet();
             }
         } finally {
             lock.unlock();
         }
-        this.count.incrementAndGet();
+        if (raced != null) {
+            this.valueCleaner.accept(v);//1.47.8: never handed out, so nobody else could clean it
+            return raced;
+        }
         return v;
     }
 
@@ -98,23 +103,22 @@ public class WeakConcurrentCleanableHashMap<K extends LongSupplier, V> {
                 this.k2iLock.unlock();
             }
             if (ids.isEmpty()) return;
-            int count = ids.size();
             while (!ids.isEmpty()) {
                 long id = ids.dequeueLong();
                 int bucket = Id2Seg(id, this.i2v.length - 1);
                 var lock = this.i2vLocks[bucket];
+                V val;
                 lock.lock();
-                var val = this.i2v[bucket].remove(id);
-                lock.unlock();
+                try {
+                    val = this.i2v[bucket].remove(id);
+                    if (val != null) this.count.decrementAndGet();//1.47.8: with the removal, so clear() always sees both
+                } finally {
+                    lock.unlock();
+                }
                 if (val != null) {
                     this.valueCleaner.accept(val);
-                } else {
-                    count--;
                 }
             }
-            //1.47.6: clear() may have zeroed the count after these values left their buckets (it then threw)
-            int removed = count;
-            this.count.updateAndGet(c -> Math.max(0, c - removed));
         }
     }
 
