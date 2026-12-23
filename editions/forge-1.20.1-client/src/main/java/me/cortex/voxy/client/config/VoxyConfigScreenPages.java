@@ -5,7 +5,6 @@ import com.google.common.collect.ImmutableList;
 import me.cortex.voxy.client.ClientSessionEvents;
 import me.cortex.voxy.client.core.IGetVoxyRenderSystem;
 import me.cortex.voxy.client.core.SSAO;
-import me.cortex.voxy.client.core.util.IrisUtil;
 import me.cortex.voxy.commonImpl.VoxyCommon;
 import me.jellysquid.mods.sodium.client.gui.options.OptionFlag;
 import me.jellysquid.mods.sodium.client.gui.options.OptionGroup;
@@ -63,10 +62,7 @@ public abstract class VoxyConfigScreenPages {
                                 }
                                 VoxyCommon.shutdownInstance();
                             }
-                            try {
-                                IrisUtil.reload();
-                            } catch (Throwable ignored) {
-                            }
+                            requestShaderReload();
                         }, s -> s.enabled)
                         .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
                         .build())
@@ -140,19 +136,8 @@ public abstract class VoxyConfigScreenPages {
                         .setTooltip(Component.translatable("voxy.config.general.rendering.tooltip"))
                         .setControl(TickBoxControl::new)
                         .setBinding((s, value) -> {
-                            s.enableRendering = value;
-                            var holder = (IGetVoxyRenderSystem) Minecraft.getInstance().levelRenderer;
-                            if (holder != null) {
-                                if (value) {
-                                    holder.voxy$createRenderer();
-                                } else {
-                                    holder.voxy$shutdownRenderer();
-                                }
-                            }
-                            try {
-                                IrisUtil.reload();
-                            } catch (Throwable ignored) {
-                            }
+                            s.enableRendering = value;//The renderer reload stops or creates the LOD renderer
+                            requestShaderReload();
                         }, s -> s.enableRendering)
                         .setImpact(OptionImpact.HIGH)
                         .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
@@ -336,7 +321,7 @@ public abstract class VoxyConfigScreenPages {
                                 SSAO_MODE_LABELS))
                         .setBinding((s, value) -> {
                             s.setSSAOMode(value);
-                            reloadActiveRenderer();
+                            requestShaderReload();
                         }, VoxyConfig::getSSAOMode)
                         .setImpact(OptionImpact.HIGH)
                         .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
@@ -348,7 +333,8 @@ public abstract class VoxyConfigScreenPages {
                 .add(OptionImpl.createBuilder(int.class, storage)
                         .setName(Component.translatable("voxy.config.general.cloudDistance"))
                         .setTooltip(Component.translatable("voxy.config.general.cloudDistance.tooltip"))
-                        .setEnabled(!adaptCloudDistance.getValue())
+                        //1.48.0 (L4): always usable, the label says when the distance is adaptive. Embeddium's setEnabled takes a
+                        // fixed value here: it stayed grey (or usable) as it was when the screen was opened
                         .setControl(option -> new SliderControl(option, 0, 2048, 2, value ->
                                 adaptCloudDistance.getValue()
                                         ? Component.translatable("voxy.config.general.adaptive")
@@ -374,7 +360,7 @@ public abstract class VoxyConfigScreenPages {
                         .setControl(option -> new SliderControl(option, 0, 100, 5,
                                 value -> Component.literal(String.format("%.2f", value / 100.0f))))
                         .setBinding((s, value) -> s.fogIntensity = value / 100.0f,
-                                s -> (int) (s.fogIntensity * 100))
+                                s -> Math.round(s.fogIntensity * 100))//0.29 was shown (and saved) as 28
                         .build())
                 .add(OptionImpl.createBuilder(int.class, storage)
                         .setName(Component.translatable("voxy.config.general.fogDensity"))
@@ -382,7 +368,7 @@ public abstract class VoxyConfigScreenPages {
                         .setControl(option -> new SliderControl(option, 0, 100, 5,
                                 value -> Component.literal(String.format("%.2f", value / 100.0f))))
                         .setBinding((s, value) -> s.fogDensity = value / 100.0f,
-                                s -> (int) (s.fogDensity * 100))
+                                s -> Math.round(s.fogDensity * 100))
                         .build())
                 .add(OptionImpl.createBuilder(int.class, storage)
                         .setName(Component.translatable("voxy.config.general.fogDistancePercent"))
@@ -487,10 +473,7 @@ public abstract class VoxyConfigScreenPages {
                         .setControl(TickBoxControl::new)
                         .setBinding((s, value) -> {
                             s.impersonateDistantHorizons = value;
-                            try {
-                                IrisUtil.reload();
-                            } catch (Throwable ignored) {
-                            }
+                            requestShaderReload();
                         },
                                 s -> s.impersonateDistantHorizons)
                         .setImpact(OptionImpact.MEDIUM)
@@ -743,20 +726,22 @@ public abstract class VoxyConfigScreenPages {
         return new OptionPage(Component.translatable(key), ImmutableList.copyOf(groups));
     }
 
-    private static void reloadActiveRenderer() {
-        try {
-            Minecraft minecraft = Minecraft.getInstance();
-            var holder = (IGetVoxyRenderSystem) minecraft.levelRenderer;
-            if (holder != null && minecraft.level != null && VoxyConfig.CONFIG.isRenderingEnabled()) {
-                holder.voxy$shutdownRenderer();
-                holder.voxy$createRenderer();
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            IrisUtil.reload();
-        } catch (Throwable ignored) {
-        }
+    private static boolean shaderReloadRequested;
+
+    /**
+     * 1.48.0 (L4): for options that need the shader pack loaded again; they must also have REQUIRES_RENDERER_RELOAD. The
+     * reload runs once, at the start of the renderer reload that ends Apply. Each option used to reload the pack (and
+     * some the LOD renderer) by itself, so changing three of them tore everything down three times and once more.
+     */
+    private static void requestShaderReload() {
+        shaderReloadRequested = true;
+    }
+
+    /** From LevelRenderer.allChanged: true once after {@link #requestShaderReload}. */
+    public static boolean consumeShaderReloadRequest() {
+        boolean requested = shaderReloadRequested;
+        shaderReloadRequested = false;
+        return requested;
     }
 
 }

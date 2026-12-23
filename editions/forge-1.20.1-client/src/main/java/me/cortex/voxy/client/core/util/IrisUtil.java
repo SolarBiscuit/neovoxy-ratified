@@ -52,6 +52,15 @@ public class IrisUtil {
         //Under Visus the GL scope of the LOD pass puts the sampler objects back
         if (IRIS_INSTALLED && !VISUS) clearIrisSamplers0();
     }
+    /** {@link #reload}, with a failure (a pack that does not compile) in the log instead of thrown. */
+    public static void reloadLogged() {
+        try {
+            reload();
+        } catch (Throwable t) {
+            me.cortex.voxy.common.Logger.error("Reloading the shader pack failed", t);
+        }
+    }
+
     public static void reload() {
         if (VISUS) {
             me.cortex.voxy.client.compat.visus.VisusPath.reload();

@@ -31,6 +31,13 @@ public abstract class MixinLevelRenderer implements IGetVoxyRenderSystem {
         return this.renderer;
     }
 
+    @Inject(method = "allChanged()V", at = @At("HEAD"))
+    private void voxy$reloadShaderPackOnce(CallbackInfo ci) {
+        if (!me.cortex.voxy.client.config.VoxyConfigScreenPages.consumeShaderReloadRequest()) return;
+        this.voxy$shutdownRenderer();//Recreated below; it would rebuild its pipeline for the new pack first
+        me.cortex.voxy.client.core.util.IrisUtil.reloadLogged();
+    }
+
     @Inject(method = "allChanged()V", at = @At("RETURN"))
     private void voxy$reloadVoxyRenderer(CallbackInfo ci) {
         this.voxy$shutdownRenderer();

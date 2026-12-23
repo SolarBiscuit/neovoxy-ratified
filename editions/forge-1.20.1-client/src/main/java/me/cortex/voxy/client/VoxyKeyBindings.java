@@ -48,7 +48,7 @@ public final class VoxyKeyBindings {
         if (enabled == active) return;
         if (enabled) holder.voxy$createRenderer();
         else holder.voxy$shutdownRenderer();
-        try { IrisUtil.reload(); } catch (Throwable ignored) {}
+        IrisUtil.reloadLogged();
     }
 
     private static boolean consume(KeyMapping mapping) {
