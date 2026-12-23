@@ -311,19 +311,23 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         //2: composite into the Minecraft framebuffer; ownership is decided in the shader, depth always written
         glBindFramebuffer(GL_FRAMEBUFFER, sourceFrameBuffer);
         this.ownershipBlit.bind();
-        this.bindCompositeUniforms(this.ownershipBlit, viewport);
         //Water in the band is left to vanilla here and mixed back in after vanilla translucents (renderWaterBlend)
         //1.44.3: with water-shading extensions the band keeps vanilla's water alone (lodWaterSwitchWithExtensions)
         //1.45.0 (API 5): only extensions that shade water (REQUIRE_SHADES_WATER); API 4 ones by having fragment code
         //1.46.0: off by default (config file only): the water blend no longer stacks two water layers
         boolean switchWater = me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterSwitchWithExtensions
                 && me.cortex.voxy.client.api.ext.LodShaderExtensions.shadesWater();
-        this.waterBlendPending = me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterBlend && !switchWater
-                && me.cortex.voxy.client.core.rendering.LodBoundaryFade.getDistances().enabled();
+        //1.48.0 (H5): one decision for both passes. The composite leaves band water to vanilla when it is blended back in
+        // later or when vanilla keeps it (switch), also with the blend option off: the switch then did nothing and band
+        // water was dithered
+        boolean band = me.cortex.voxy.client.core.rendering.LodBoundaryFade.getDistances().enabled();
+        this.waterBlendPending = band && !switchWater && me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterBlend;
+        this.waterToVanilla = this.waterBlendPending || (band && switchWater);
         this.waterBlendViewport = this.waterBlendPending ? viewport : null;
         this.waterBlendTarget = sourceFrameBuffer;
         this.waterBlendWidth = srcWidth;
         this.waterBlendHeight = srcHeight;
+        this.bindCompositeUniforms(this.ownershipBlit, viewport);
 
         glEnable(GL_BLEND);
         //1.46.0: premultiplied output (the shader no longer un-premultiplies, see lod_composite.frag)
@@ -390,7 +394,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
                 (float) (viewport.cameraY - cameraBlockY), (float) (viewport.cameraZ - cameraBlockZ));
         if (blit.hasUniform(18)) org.lwjgl.opengl.GL20C.glUniform1f(18, me.cortex.voxy.client.diag.CompositeDebug.coverageOverride);
         if (blit.hasUniform(19)) org.lwjgl.opengl.GL20C.glUniform1i(19, me.cortex.voxy.client.diag.CompositeDebug.viewFlag());
-        if (blit.hasUniform(20)) org.lwjgl.opengl.GL20C.glUniform1i(20, me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodWaterBlend ? 1 : 0);
+        if (blit.hasUniform(20)) org.lwjgl.opengl.GL20C.glUniform1i(20, this.waterToVanilla ? 1 : 0);
         if (blit.hasUniform(21)) org.lwjgl.opengl.GL20C.glUniform1i(21, this.ownershipMode() ? 1 : 0);//refresh rate: the image may be stale
         if (blit.hasUniform(22)) org.lwjgl.opengl.GL20C.glUniform1i(22, me.cortex.voxy.client.config.VoxyConfig.CONFIG.lodLandBlend ? 1 : 0);
         glBindTextureUnit(5, this.translucentMask != null ? this.translucentMask.id : 0);
@@ -431,6 +435,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         glEnable(GL_DEPTH_TEST);
         //1.46.0: no memory barrier after a raster pass (see finishOwnership)
     }
+
+    private boolean waterToVanilla;//this frame's composite leaves the band's water to vanilla
 
     /** Drops a water blend queued by an earlier frame (called before each LOD frame). */
     public void cancelWaterBlend() {
