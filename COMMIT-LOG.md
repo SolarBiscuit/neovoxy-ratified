@@ -2,6 +2,19 @@
 
 One commit message per built version, newest first, ready to paste. Nothing here is committed automatically.
 
+## 2026-12-23
+
+```
+1.47.8-alpha: version and changelog
+```
+
+- `d13fa5f9` 1.47.8-alpha: shoreline fix on by default (H12)
+- `17eb8823` 1.47.8-alpha: nothing of a left world stays in memory (L5)
+- `bfcca0ce` 1.47.8-alpha: servers without the mod are no longer marked incompatible
+- `d83921b5` 1.47.8-alpha: Windows taskbar close is safe (L6)
+- `eb9e86c3` 1.47.8-alpha: importer parsers split out and fuzzed (H23 rest)
+- `5688cf2a` 1.47.8-alpha: weak context map releases every value once
+
 ## 2026-12-22
 
 ```
