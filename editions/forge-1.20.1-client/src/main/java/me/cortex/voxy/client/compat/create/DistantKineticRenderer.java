@@ -42,7 +42,9 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     public static final DistantKineticRenderer INSTANCE = new DistantKineticRenderer();
     private static final ThreadLocal<Boolean> CAPTURING = ThreadLocal.withInitial(() -> false);
     private static final int PRUNE_INTERVAL_TICKS = 20;
-    private static final int RETRY_EMPTY_PRUNES = 60;//Once a minute
+    private static final int RETRY_EMPTY_PRUNES = 60;//Every block once a minute
+    //1.48.0 (M25): client tick time for captures and for meshes restored from disk (at least one of each)
+    private static final long CAPTURE_BUDGET_NANOS = 3_000_000L;
     private final Long2ObjectOpenHashMap<Snapshot> snapshots = new Long2ObjectOpenHashMap<>();
     //1.47.0: the same snapshots by chunk. The scan, the Flywheel sync and the culling work on one chunk's; each of them
     // used to walk every snapshot of the dimension, the scan eight times a tick
@@ -68,6 +70,10 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     };
     private ResourceKey<Level> dimension;
     private int scanCursor;
+    //Being read from disk, then uploaded a few per tick. Nothing is scanned before, it would all be captured again
+    private java.util.concurrent.CompletableFuture<java.util.List<CreateSnapshotStore.Kinetic>> restoring;
+    private int restoreCursor, restored;
+    private final Matrix4f transform = new Matrix4f();
 
     private static final class Snapshot {
         final long key;
@@ -172,8 +178,11 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         if (!mc.level.dimension().equals(this.dimension)) {
             this.clear();
             this.dimension = mc.level.dimension();
-            this.restore(mc.level);
+            this.atlasLayout = hashAtlasLayout();
+            this.restoring = CreateSnapshotStore.loadKinetics(mc.level);
         }
+        long deadline = System.nanoTime() + CAPTURE_BUDGET_NANOS;
+        if (this.restoring != null && !this.restore(deadline)) return;
         int radius = mc.options.getEffectiveRenderDistance() + 1;
         int side = radius * 2 + 1;
         int centerX = BlockPos.containing(mc.gameRenderer.getMainCamera().getPosition()).getX() >> 4;
@@ -183,7 +192,10 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
             int cx = centerX + index % side - radius;
             int cz = centerZ + index / side - radius;
             LevelChunk chunk = mc.level.getChunkSource().getChunk(cx, cz, false);
-            if (chunk != null) this.captureChunk(mc.level, chunk, false);
+            if (chunk != null && !this.captureChunk(mc.level, chunk, false, deadline)) {
+                this.scanCursor--;//The rest of this chunk next tick
+                break;
+            }
         }
         var camera = mc.gameRenderer.getMainCamera().getPosition();
         double max = (VoxyConfig.CONFIG.distantKineticMaxChunks == 0
@@ -192,7 +204,10 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         double maxSq = max * max;
         if (++this.pruneTicks >= PRUNE_INTERVAL_TICKS) {
             this.pruneTicks = 0;
-            if (++this.prunes % RETRY_EMPTY_PRUNES == 0) this.withoutMesh.clear();
+            //A sixtieth of them each second: all at once made every one of them be captured again in the same few ticks
+            int retry = ++this.prunes % RETRY_EMPTY_PRUNES;
+            this.withoutMesh.keySet().removeIf((long key) -> (int) Long.remainderUnsigned(
+                    it.unimi.dsi.fastutil.HashCommon.mix(key), RETRY_EMPTY_PRUNES) == retry);
             this.chunks.values().removeIf(chunk -> {
                 if (chunk.furthestSq(camera.x, camera.y, camera.z) <= maxSq) return false;
                 chunk.snapshots.values().removeIf(snapshot -> {
@@ -213,7 +228,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     public void chunkUnload(ChunkEvent.Unload event) {
         var mc = Minecraft.getInstance();
         if (mc.level != null && event.getLevel() == mc.level && event.getChunk() instanceof LevelChunk chunk) {
-            this.captureChunk(mc.level, chunk, true);
+            this.captureChunk(mc.level, chunk, true, Long.MAX_VALUE);
         }
     }
 
@@ -235,7 +250,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
 
     private int atlasLayout;
 
-    private static int hashAtlasLayout() {
+    static int hashAtlasLayout() {
         var atlas = Minecraft.getInstance().getModelManager()
                 .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
         int hash = 1;
@@ -253,9 +268,11 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         this.dimension = null;
     }
 
-    private void captureChunk(ClientLevel level, LevelChunk chunk, boolean unloading) {
+    /** False when the deadline passed with blocks left to capture (at least one was). */
+    private boolean captureChunk(ClientLevel level, LevelChunk chunk, boolean unloading, long deadline) {
         var present = this.present;
         present.clear();
+        boolean captured = false, complete = true;
         for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
             if (!(blockEntity instanceof KineticBlockEntity kinetic)) continue;
             long key = kinetic.getBlockPos().asLong();
@@ -270,6 +287,11 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
                 old.stateId = stateId;//The copy from disk is still right
                 continue;
             }
+            if (captured && System.nanoTime() > deadline) {
+                complete = false;
+                continue;//Still counts as present below
+            }
+            captured = true;
             DistantMesh.Built built = capture(kinetic, light);
             if (built.mesh() == null) {
                 if (old == null) this.withoutMesh.put(key, stateId);
@@ -299,6 +321,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
             });
             if (known.snapshots.isEmpty()) this.chunks.remove(chunkKey);
         }
+        return complete;
     }
 
     @SuppressWarnings("unchecked")
@@ -320,16 +343,31 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         return builder.buildPersistent();
     }
 
-    private void restore(ClientLevel level) {
-        int restored = 0;
-        this.atlasLayout = hashAtlasLayout();
-        for (var stored : CreateSnapshotStore.loadKinetics(level)) {
-            DistantMesh mesh = DistantMesh.fromBytes(stored.mesh());
-            if (mesh == null) continue;
-            this.put(new Snapshot(stored.key(), stored.x(), stored.y(), stored.z(), stored.stateHash(), -1, mesh));
-            restored++;
+    /** Uploads what was read from disk until the deadline; true when there is nothing left. */
+    private boolean restore(long deadline) {
+        if (!this.restoring.isDone()) return false;
+        var stored = this.restoring.isCompletedExceptionally() ? java.util.List.<CreateSnapshotStore.Kinetic>of() : this.restoring.join();
+        while (this.restoreCursor < stored.size()) {
+            var kinetic = stored.get(this.restoreCursor++);
+            //Captured in the meantime, when its chunk unloaded
+            if (!this.snapshots.containsKey(kinetic.key())) {
+                DistantMesh mesh = DistantMesh.fromBytes(kinetic.mesh());
+                if (mesh != null) {
+                    this.put(new Snapshot(kinetic.key(), kinetic.x(), kinetic.y(), kinetic.z(), kinetic.stateHash(), -1, mesh));
+                    this.restored++;
+                }
+            }
+            if (System.nanoTime() > deadline && this.restoreCursor < stored.size()) return false;
         }
-        if (restored != 0) me.cortex.voxy.common.Logger.info("Restored " + restored + " Create kinetic LOD snapshot(s)");
+        if (this.restored != 0) me.cortex.voxy.common.Logger.info("Restored " + this.restored + " Create kinetic LOD snapshot(s)");
+        this.stopRestoring();
+        return true;
+    }
+
+    private void stopRestoring() {
+        this.restoring = null;
+        this.restoreCursor = 0;
+        this.restored = 0;
     }
 
     @Override
@@ -365,7 +403,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     @Override
     public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
         if (this.visible.isEmpty()) return;
-        Matrix4f transform = new Matrix4f();
+        Matrix4f transform = this.transform;
         pipeline.setupAndBindOpaque(viewport);
         DistantBlockShader.get(pipeline).bind();
         DistantBlockShader.bindTextures();
@@ -391,6 +429,8 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     }
 
     private void clear() {
+        this.dimension = null;//Whatever comes next is read from disk again, also after the option was off for a while
+        this.stopRestoring();
         this.restoreFlywheelVisibility();
         for (Snapshot snapshot : this.snapshots.values()) snapshot.mesh.free();
         this.snapshots.clear();

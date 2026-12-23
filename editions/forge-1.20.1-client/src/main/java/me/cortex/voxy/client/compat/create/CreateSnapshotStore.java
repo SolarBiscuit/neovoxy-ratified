@@ -16,6 +16,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPInputStream;
@@ -56,15 +57,21 @@ final class CreateSnapshotStore {
         schedule(file, () -> delete(file, "kinetic"));
     }
 
-    static List<Kinetic> loadKinetics(ClientLevel level) {
-        flush();
-        var result = new ArrayList<Kinetic>();
-        readDirectory(directory(level, "kinetic"), in -> {
-            if (in.readInt() != 2) return;
-            long key = in.readLong();
-            result.add(new Kinetic(key, in.readInt(), in.readInt(), in.readInt(), in.readInt(), readMesh(in)));
-        });
-        return result;
+    /**
+     * 1.48.0 (M25): read on the IO thread, after every write queued before it. The client tick waited for those writes
+     * and then for every file, a freeze on each dimension change with a large base. Never completes exceptionally.
+     */
+    static CompletableFuture<List<Kinetic>> loadKinetics(ClientLevel level) {
+        Path directory = directory(level, "kinetic");
+        return CompletableFuture.supplyAsync(() -> {
+            var result = new ArrayList<Kinetic>();
+            readDirectory(directory, in -> {
+                if (in.readInt() != 2) return;
+                long key = in.readLong();
+                result.add(new Kinetic(key, in.readInt(), in.readInt(), in.readInt(), in.readInt(), readMesh(in)));
+            });
+            return result;
+        }, IO);
     }
 
     static void saveContraption(ClientLevel level, UUID id, double x, double y, double z, long signature,
@@ -92,22 +99,25 @@ final class CreateSnapshotStore {
         schedule(file, () -> delete(file, "contraption"));
     }
 
-    static List<Contraption> loadContraptions(ClientLevel level) {
-        flush();
-        var result = new ArrayList<Contraption>();
-        readDirectory(directory(level, "contraption"), in -> {
-            int version = in.readInt();
-            if (version < 1 || version > 2) return;
-            UUID id = new UUID(in.readLong(), in.readLong());
-            double x = in.readDouble(), y = in.readDouble(), z = in.readDouble();
-            long signature = in.readLong();
-            boolean train = in.readBoolean();
-            float[] matrix = new float[16];
-            for (int i = 0; i < matrix.length; i++) matrix[i] = in.readFloat();
-            int light = version >= 2 ? in.readInt() : net.minecraft.client.renderer.LightTexture.FULL_BRIGHT;
-            result.add(new Contraption(id, x, y, z, signature, train, new Matrix4f().set(matrix), light, readMesh(in)));
-        });
-        return result;
+    /** See {@link #loadKinetics}. */
+    static CompletableFuture<List<Contraption>> loadContraptions(ClientLevel level) {
+        Path directory = directory(level, "contraption");
+        return CompletableFuture.supplyAsync(() -> {
+            var result = new ArrayList<Contraption>();
+            readDirectory(directory, in -> {
+                int version = in.readInt();
+                if (version < 1 || version > 2) return;
+                UUID id = new UUID(in.readLong(), in.readLong());
+                double x = in.readDouble(), y = in.readDouble(), z = in.readDouble();
+                long signature = in.readLong();
+                boolean train = in.readBoolean();
+                float[] matrix = new float[16];
+                for (int i = 0; i < matrix.length; i++) matrix[i] = in.readFloat();
+                int light = version >= 2 ? in.readInt() : net.minecraft.client.renderer.LightTexture.FULL_BRIGHT;
+                result.add(new Contraption(id, x, y, z, signature, train, new Matrix4f().set(matrix), light, readMesh(in)));
+            });
+            return result;
+        }, IO);
     }
 
     private static Path directory(ClientLevel level, String kind) {

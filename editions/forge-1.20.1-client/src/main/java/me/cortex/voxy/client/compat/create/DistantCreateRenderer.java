@@ -40,10 +40,26 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
     // Signature last written to disk per id, so an unchanged mesh is never queued for saving again
     private final Map<UUID, Long> savedSignatures = new HashMap<>();
     private ResourceKey<Level> dimension;
+    //1.48.0 (M25): blocks are hashed at most this often per contraption (every block of every one, every tick before)
+    private static final long REHASH_MS = 1000;
+    //Client tick time for baking contraptions (at least one per tick)
+    private static final long BAKE_BUDGET_NANOS = 3_000_000L;
+    //Being read from disk; nothing is tracked before that
+    private java.util.concurrent.CompletableFuture<List<CreateSnapshotStore.Contraption>> restoring;
+    private int atlasLayout;
+    private final HashSet<UUID> seen = new HashSet<>();
+    private final Matrix4f transform = new Matrix4f(), liveLocal = new Matrix4f();
+    private static final Matrix4f BOGEY_MODEL = new Matrix4f();
 
     private static final class Snapshot {
         DistantMesh mesh;
         byte[] meshBytes;
+        //Of the blocks as last hashed, and when; signature is what the mesh was baked from
+        long blockSignature;
+        long hashedAt;
+        int hashedEntity = -1, hashedBlocks;
+        //A bake that drew nothing is tried again with the next hash, not every tick
+        boolean bakedEmpty;
         final Matrix4f local = new Matrix4f();
         double x;
         double y;
@@ -77,11 +93,21 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         if (!mc.level.dimension().equals(this.dimension)) {
             this.clear();
             this.dimension = mc.level.dimension();
-            this.restore(mc.level);
+            this.atlasLayout = DistantKineticRenderer.hashAtlasLayout();
+            this.restoring = CreateSnapshotStore.loadContraptions(mc.level);
+        }
+        if (this.restoring != null) {
+            if (!this.restoring.isDone()) return;
+            var stored = this.restoring.isCompletedExceptionally() ? List.<CreateSnapshotStore.Contraption>of() : this.restoring.join();
+            this.restoring = null;
+            this.restore(stored);
         }
 
         long now = System.currentTimeMillis();
-        var seen = new HashSet<UUID>();
+        long bakeDeadline = System.nanoTime() + BAKE_BUDGET_NANOS;
+        boolean baked = false;
+        var seen = this.seen;
+        seen.clear();
         for (var entity : mc.level.entitiesForRendering()) {
             if (!(entity instanceof AbstractContraptionEntity contraptionEntity)) continue;
             var contraption = contraptionEntity.getContraption();
@@ -101,15 +127,22 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
                 snapshot.lightSampledAt = now;
             }
 
-            long signature = 1;
-            for (var entry : contraption.getBlocks().entrySet()) {
-                signature = signature * 31 + entry.getKey().asLong();
-                signature = signature * 31 + entry.getValue().state().hashCode();
+            var blocks = contraption.getBlocks();
+            if (now - snapshot.hashedAt >= REHASH_MS || snapshot.hashedEntity != entity.getId() || snapshot.hashedBlocks != blocks.size()) {
+                snapshot.blockSignature = signature(blocks, this.atlasLayout);
+                snapshot.hashedAt = now;
+                snapshot.hashedEntity = entity.getId();
+                snapshot.hashedBlocks = blocks.size();
+                snapshot.bakedEmpty = false;
             }
+            long signature = snapshot.blockSignature;
             boolean meshChanged = false;
             if (snapshot.mesh == null && snapshot.signature == signature) uploadLazy(snapshot);
-            if (snapshot.mesh == null || snapshot.signature != signature) {
+            if ((snapshot.mesh == null || snapshot.signature != signature) && !snapshot.bakedEmpty
+                    && (!baked || System.nanoTime() < bakeDeadline)) {
+                baked = true;
                 DistantMesh.Built replacement = bake(contraptionEntity);
+                snapshot.bakedEmpty = replacement.mesh() == null;
                 if (replacement.mesh() != null) {
                     if (snapshot.mesh != null) snapshot.mesh.free();
                     snapshot.mesh = replacement.mesh();
@@ -176,6 +209,21 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         });
     }
 
+    /**
+     * What a contraption's mesh is baked from, the same in every session: registry ids, not the identity hash codes used
+     * before 1.48.0 (each contraption was baked and written to disk again after every join), and the atlas layout its
+     * texture coordinates point into. Summed, the block map has no fixed order.
+     */
+    private static long signature(Map<BlockPos, net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo> blocks,
+                                  int atlasLayout) {
+        long sum = 0;
+        for (var entry : blocks.entrySet()) {
+            sum += it.unimi.dsi.fastutil.HashCommon.mix(entry.getKey().asLong() * 31
+                    + net.minecraft.world.level.block.Block.getId(entry.getValue().state()));
+        }
+        return sum * 31 + atlasLayout;
+    }
+
     /** Uploads a mesh kept only as bytes (restored or moved out of range); drops bytes that fail to decode. */
     private static void uploadLazy(Snapshot snapshot) {
         if (snapshot.mesh != null || snapshot.meshBytes == null) return;
@@ -218,8 +266,8 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         double vanilla = Math.max(16.0, mc.options.getEffectiveRenderDistance() * 16.0);
         double vanillaSq = vanilla * vanilla;
         boolean bound = false;
-        Matrix4f transform = new Matrix4f();
-        Matrix4f liveLocal = new Matrix4f();
+        Matrix4f transform = this.transform;
+        Matrix4f liveLocal = this.liveLocal;
         pipeline.setupAndBindOpaque(viewport);
         for (Snapshot snapshot : this.snapshots.values()) {
             if (snapshot.mesh == null || snapshot.train && !VoxyConfig.CONFIG.distantTrains
@@ -331,7 +379,7 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         float amount = snapshot.bogeyReceivedNanos == 0 ? 1.0f : Math.max(0.0f, Math.min(1.25f,
                 (float) (now - snapshot.bogeyReceivedNanos) / snapshot.bogeyIntervalNanos));
         int count = Math.min(snapshot.bogeyInfo.size(), snapshot.currentBogeys.size());
-        Matrix4f model = new Matrix4f();
+        Matrix4f model = BOGEY_MODEL;
         for (int i = 0; i < count; i++) {
             var info = snapshot.bogeyInfo.get(i);
             DistantMesh mesh = DistantBogeyMeshes.get(info.styleId(), info.sizeId(), info.data());
@@ -406,11 +454,11 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         this.save(level, id, snapshot);
     }
 
-    private void restore(net.minecraft.client.multiplayer.ClientLevel level) {
+    private void restore(List<CreateSnapshotStore.Contraption> contraptions) {
         int restored = 0;
         var mc = Minecraft.getInstance();
         var view = mc.player != null ? mc.player.position() : mc.gameRenderer.getMainCamera().getPosition();
-        for (var stored : CreateSnapshotStore.loadContraptions(level)) {
+        for (var stored : contraptions) {
             this.savedSignatures.put(stored.id(), stored.signature());
             double dx = stored.x() - view.x;
             double dy = stored.y() - view.y;
@@ -463,7 +511,17 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             volatile long signature;
             volatile java.util.List<RemoteBlock> blocks;
             volatile List<BogeyInfo> bogeyInfo = List.of();
+            //Server thread only: when the blocks could not be read, and when the bogeys were
+            long blocksFailedAt, bogeysReadAt;
         }
+
+        //1.48.0 (M25): a carriage stored as NBT that cannot be built is parsed again this often, not four times a second
+        private static final long RETRY_NANOS = 10_000_000_000L;
+        private static final long BOGEY_INFO_NANOS = 2_000_000_000L;
+        private record CarriageKey(UUID trainId, int index) {}
+        //carriageId is an MD5 of a string; asked for every carriage on every tick, frame and server sample
+        private static final java.util.concurrent.ConcurrentHashMap<CarriageKey, UUID> CARRIAGE_IDS =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         private static final java.util.concurrent.ConcurrentHashMap<UUID, Track> TRACKS =
                 new java.util.concurrent.ConcurrentHashMap<>();
@@ -476,72 +534,70 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             var server = mc.getSingleplayerServer();
             if (server != null && ++ticks % 5 == 0 && PENDING.compareAndSet(false, true)) {
                 UUID[] ids = snapshots.keySet().toArray(UUID[]::new);
+                var dimension = mc.level.dimension();
+                int atlasLayout = INSTANCE.atlasLayout;
                 server.execute(() -> {
                     try {
                         long now = System.nanoTime();
+                        //Only the dimension the player sees; the client drops tracks of others after a moment
+                        var level = server.getLevel(dimension);
+                        if (level == null) return;
                         for (UUID id : ids) {
-                            for (var level : server.getAllLevels()) {
-                                var entity = level.getEntity(id);
-                                if (!(entity instanceof com.simibubi.create.content.contraptions.ControlledContraptionEntity controlled)) continue;
-                                var axis = controlled.getRotationAxis();
-                                if (axis == null) break;
-                                Pose pose = new Pose(level.dimension(), controlled.getX(), controlled.getY(), controlled.getZ(),
-                                        (byte) axis.ordinal(), controlled.getAngle(1.0f), 0, 0, 0, null, false,
-                                        serverLight(level, controlled.blockPosition()), List.of(), now);
-                                publish(id, pose, 0, null, null);
-                                break;
-                            }
+                            var entity = level.getEntity(id);
+                            if (!(entity instanceof com.simibubi.create.content.contraptions.ControlledContraptionEntity controlled)) continue;
+                            var axis = controlled.getRotationAxis();
+                            if (axis == null) continue;
+                            Pose pose = new Pose(level.dimension(), controlled.getX(), controlled.getY(), controlled.getZ(),
+                                    (byte) axis.ordinal(), controlled.getAngle(1.0f), 0, 0, 0, null, false,
+                                    serverLight(level, controlled.blockPosition()), List.of(), now);
+                            publish(id, pose, 0, null, null);
                         }
-                        var sampledCarriages = new java.util.HashSet<UUID>();
-                        for (var level : server.getAllLevels()) {
-                            var railways = com.simibubi.create.Create.RAILWAYS.sided(level);
-                            for (var train : railways.trains.values()) {
-                                for (int carriageIndex = 0; carriageIndex < train.carriages.size(); carriageIndex++) {
-                                    var carriageData = train.carriages.get(carriageIndex);
-                                    var dimensional = carriageData.getDimensionalIfPresent(level.dimension());
-                                    if (dimensional == null || dimensional.positionAnchor == null) continue;
-                                    UUID id = carriageId(train.id, carriageIndex);
-                                    if (!sampledCarriages.add(id)) continue;
-                                    Track known = TRACKS.get(id);
-                                    var contraption = known == null || known.blocks == null
-                                            ? resolveContraption(level, carriageData) : null;
-                                    long signature = known == null ? 0 : known.signature;
-                                    java.util.List<RemoteBlock> blocks = null;
-                                    if (contraption != null && !contraption.getBlocks().isEmpty()) {
-                                        signature = 1;
-                                        for (var block : contraption.getBlocks().entrySet()) {
-                                            signature = signature * 31 + block.getKey().asLong();
-                                            signature = signature * 31 + block.getValue().state().hashCode();
-                                        }
-                                    }
-                                    if (contraption != null && (known == null || known.signature != signature || known.blocks == null)) {
-                                        var copied = new java.util.ArrayList<RemoteBlock>(
-                                                Math.min(32768, contraption.getBlocks().size()));
-                                        for (var block : contraption.getBlocks().entrySet()) {
-                                            if (copied.size() >= 32768) break;
-                                            var pos = block.getKey();
-                                            copied.add(new RemoteBlock(pos.getX(), pos.getY(), pos.getZ(), block.getValue().state()));
-                                        }
-                                        blocks = java.util.List.copyOf(copied);
-                                    }
-                                    var leading = dimensional.rotationAnchors.getFirst();
-                                    var trailing = dimensional.rotationAnchors.getSecond();
-                                    float yaw = 0;
-                                    float pitch = 0;
-                                    if (leading != null && trailing != null) {
-                                        var diff = leading.subtract(trailing);
-                                        yaw = (float) (Math.atan2(diff.z, diff.x) * (180.0 / Math.PI)) + 180.0f;
-                                        pitch = (float) (-Math.atan2(diff.y,
-                                                Math.sqrt(diff.x * diff.x + diff.z * diff.z)) * (180.0 / Math.PI));
-                                    }
-                                    List<BogeyInfo> info = bogeyInfo(carriageData);
-                                    List<BogeyPose> bogeys = bogeyPoses(train, carriageData, level.dimension());
-                                    var anchor = dimensional.positionAnchor;
-                                    Pose pose = new Pose(level.dimension(), anchor.x, anchor.y, anchor.z,
-                                            (byte) -1, 0.0f, yaw, pitch, initialYaw(carriageData), null, true,
-                                            serverLight(level, BlockPos.containing(anchor)), bogeys, now);
-                                    publish(id, pose, signature, blocks, info);
+                        var railways = com.simibubi.create.Create.RAILWAYS.sided(level);
+                        for (var train : railways.trains.values()) {
+                            for (int carriageIndex = 0; carriageIndex < train.carriages.size(); carriageIndex++) {
+                                var carriageData = train.carriages.get(carriageIndex);
+                                var dimensional = carriageData.getDimensionalIfPresent(level.dimension());
+                                if (dimensional == null || dimensional.positionAnchor == null) continue;
+                                UUID id = carriageId(train.id, carriageIndex);
+                                Track known = TRACKS.get(id);
+                                boolean resolve = known == null
+                                        || known.blocks == null && now - known.blocksFailedAt > RETRY_NANOS;
+                                var contraption = resolve ? resolveContraption(level, carriageData) : null;
+                                long signature = known == null ? 0 : known.signature;
+                                java.util.List<RemoteBlock> blocks = null;
+                                if (contraption != null && !contraption.getBlocks().isEmpty()) {
+                                    signature = signature(contraption.getBlocks(), atlasLayout);
                                 }
+                                if (contraption != null && (known == null || known.signature != signature || known.blocks == null)) {
+                                    var copied = new java.util.ArrayList<RemoteBlock>(
+                                            Math.min(32768, contraption.getBlocks().size()));
+                                    for (var block : contraption.getBlocks().entrySet()) {
+                                        if (copied.size() >= 32768) break;
+                                        var pos = block.getKey();
+                                        copied.add(new RemoteBlock(pos.getX(), pos.getY(), pos.getZ(), block.getValue().state()));
+                                    }
+                                    blocks = java.util.List.copyOf(copied);
+                                }
+                                var leading = dimensional.rotationAnchors.getFirst();
+                                var trailing = dimensional.rotationAnchors.getSecond();
+                                float yaw = 0;
+                                float pitch = 0;
+                                if (leading != null && trailing != null) {
+                                    var diff = leading.subtract(trailing);
+                                    yaw = (float) (Math.atan2(diff.z, diff.x) * (180.0 / Math.PI)) + 180.0f;
+                                    pitch = (float) (-Math.atan2(diff.y,
+                                            Math.sqrt(diff.x * diff.x + diff.z * diff.z)) * (180.0 / Math.PI));
+                                }
+                                boolean readBogeys = known == null || now - known.bogeysReadAt > BOGEY_INFO_NANOS;
+                                List<BogeyInfo> info = readBogeys ? bogeyInfo(carriageData) : null;
+                                List<BogeyPose> bogeys = bogeyPoses(train, carriageData, level.dimension());
+                                var anchor = dimensional.positionAnchor;
+                                Pose pose = new Pose(level.dimension(), anchor.x, anchor.y, anchor.z,
+                                        (byte) -1, 0.0f, yaw, pitch, initialYaw(carriageData), null, true,
+                                        serverLight(level, BlockPos.containing(anchor)), bogeys, now);
+                                Track track = publish(id, pose, signature, blocks, info);
+                                if (resolve && track.blocks == null) track.blocksFailedAt = now;
+                                if (readBogeys) track.bogeysReadAt = now;
                             }
                         }
                     } finally {
@@ -640,9 +696,9 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             });
         }
 
-        private static void publish(UUID id, Pose pose, long signature, java.util.List<RemoteBlock> blocks,
+        private static Track publish(UUID id, Pose pose, long signature, java.util.List<RemoteBlock> blocks,
                                     List<BogeyInfo> bogeyInfo) {
-            TRACKS.compute(id, (ignored, track) -> {
+            return TRACKS.compute(id, (ignored, track) -> {
                 if (track == null) track = new Track();
                 if (track.current != null) {
                     track.previous = track.current;
@@ -662,8 +718,9 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         }
 
         static UUID carriageId(UUID trainId, int carriageIndex) {
-            return UUID.nameUUIDFromBytes((trainId + ":" + carriageIndex)
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return CARRIAGE_IDS.computeIfAbsent(new CarriageKey(trainId, carriageIndex), key ->
+                    UUID.nameUUIDFromBytes((key.trainId() + ":" + key.index())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         }
 
         private static List<BogeyInfo> bogeyInfo(com.simibubi.create.content.trains.entity.Carriage carriage) {
@@ -759,11 +816,15 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
 
         static void clear() {
             TRACKS.clear();
+            CARRIAGE_IDS.clear();
             ticks = 0;
         }
     }
 
     private void clear() {
+        this.dimension = null;//Whatever comes next is read from disk again, also after the option was off for a while
+        this.restoring = null;
+        this.seen.clear();
         IntegratedContraptionTracker.clear();
         DistantBogeyMeshes.clear();
         for (Snapshot snapshot : this.snapshots.values()) {

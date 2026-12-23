@@ -48,6 +48,7 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
     //What is drawn, by piece (section key or curve)
     private Map<Object, Piece> pieces = new HashMap<>();
     private final List<MeshUnit> visible = new ArrayList<>();
+    private final Matrix4f transform = new Matrix4f();
     //The network being baked: complete except for toBake. Replaces pieces in one go when done, so a half-baked network is
     // never shown and the replaced-track table always matches the meshes
     private Map<Object, Piece> nextPieces;
@@ -176,7 +177,7 @@ public final class DistantTrackRenderer implements LodPipelineHooks.Renderer {
     @Override
     public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
         if (this.visible.isEmpty()) return;
-        Matrix4f transform = new Matrix4f();
+        Matrix4f transform = this.transform;
         pipeline.setupAndBindOpaque(viewport);
         DistantBlockShader.get(pipeline).bind();
         DistantBlockShader.bindTextures();
