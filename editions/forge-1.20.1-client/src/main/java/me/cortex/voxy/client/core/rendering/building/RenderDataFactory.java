@@ -261,8 +261,8 @@ public class RenderDataFactory {
         return quadData;
     }
 
-    //Biomes of one layer plus the blend margin (-1 = air, which takes the blended voxel's own biome)
-    private final int[] blendBiomeGrid = new int[(32 + 2 * 7) * (32 + 2 * 7)];
+    private final BiomeBlendWindow blendWindow = new BiomeBlendWindow();
+    private int blendLayer = -1, blendLayerRadius;//What blendWindow holds; -1 at the start of every mesh
 
     /**
      * 1.44.3: water surfaces blend their biome colour too (the open sea showed hard borders between ocean biomes). A
@@ -278,10 +278,6 @@ public class RenderDataFactory {
         if (colours.rowBaseByModelId().length == 0) return;
         if (this.isSingleBiome(raw, neighborMask, neighborsLoaded)) return;
         var palette = this.modelMan.waterBlendPalette();
-        int window = radius * 2 + 1;
-        int sampleCount = window * window;
-        int ext = 32 + 2 * radius;
-        int[] grid = this.blendBiomeGrid;
         int gridLayer = -1;
         boolean layerMixed = false;
         for (int i = 0; i < 32 * 32 * 32; i++) {
@@ -295,40 +291,13 @@ public class RenderDataFactory {
             int x = i & 31, z = (i >> 5) & 31;
             if (y != gridLayer) {
                 gridLayer = y;
-                int first = -1;
-                layerMixed = false;
-                for (int gz = 0; gz < ext; gz++) {
-                    for (int gx = 0; gx < ext; gx++) {
-                        int biome = this.blendSampleBiome(raw, gx - radius, gz - radius, y, -1, neighborMask, neighborsLoaded);
-                        grid[gx + gz * ext] = biome;
-                        if (biome >= 0) {
-                            if (first < 0) first = biome;
-                            else layerMixed |= biome != first;
-                        }
-                    }
-                }
+                layerMixed = this.beginBlendLayer(raw, y, radius, neighborMask, neighborsLoaded);
             }
             if (!layerMixed) continue;
             int centerBiome = (int) ((raw[i] >>> 47) & 0x1FF);
             int modelId = (int) ((this.sectionData[i * 2] >>> 26) & 0xFFFF);
-            boolean mixed = false;
-            boolean unavailable = false;
-            int red = 0, green = 0, blue = 0;
-            for (int dz = 0; dz < window && !unavailable; dz++) {
-                int row = x + (z + dz) * ext;
-                for (int dx = 0; dx < window; dx++) {
-                    int biome = grid[row + dx];
-                    if (biome < 0) biome = centerBiome;
-                    mixed |= biome != centerBiome;
-                    int colour = colours.colourOf(modelId, biome);
-                    if (colour == -1) { unavailable = true; break; }
-                    red += colour & 0xFF;
-                    green += (colour >>> 8) & 0xFF;
-                    blue += (colour >>> 16) & 0xFF;
-                }
-            }
-            if (!mixed || unavailable) continue;
-            int blended = red / sampleCount | (green / sampleCount) << 8 | (blue / sampleCount) << 16;
+            int blended = this.blendWindow.blend(colours, modelId, x, z, centerBiome);
+            if (blended == -1) continue;
             int index = palette.indexFor(blended);
             if (index < 0) continue;
             long quad = this.sectionData[i * 2];
@@ -336,6 +305,22 @@ public class RenderDataFactory {
             quad |= (long) (index & 0x1FF) << 46;
             this.sectionData[i * 2] = quad | 1L << 63;
         }
+    }
+
+    /** Reads the biomes of one layer and the margin around it; false when they are all the same. */
+    private boolean beginBlendLayer(long[] raw, int y, int radius, int neighborMask, boolean neighborsLoaded) {
+        int ext = 32 + 2 * radius;
+        //1.48.0 (M13): a layer with water and grass is read once, not by both blends
+        if (this.blendLayer == y && this.blendLayerRadius == radius) return this.blendWindow.mixed();
+        int[] grid = this.blendWindow.grid;
+        for (int gz = 0; gz < ext; gz++) {
+            for (int gx = 0; gx < ext; gx++) {
+                grid[gx + gz * ext] = this.blendSampleBiome(raw, gx - radius, gz - radius, y, -1, neighborMask, neighborsLoaded);
+            }
+        }
+        this.blendLayer = y;
+        this.blendLayerRadius = radius;
+        return this.blendWindow.beginLayer(ext, radius * 2 + 1);
     }
 
     private void applyBiomeBlend(long[] raw, int neighborMask, boolean neighborsLoaded, int lvl) {
@@ -349,10 +334,6 @@ public class RenderDataFactory {
         var colours = palette.snapshot();
         if (colours.rowBaseByModelId().length == 0) return;
         if (this.isSingleBiome(raw, neighborMask, neighborsLoaded)) return;//Nothing to blend
-        int window = radius * 2 + 1;
-        int sampleCount = window * window;
-        int ext = 32 + 2 * radius;
-        int[] grid = this.blendBiomeGrid;
         int gridLayer = -1;
         boolean layerMixed = false;
 
@@ -369,43 +350,15 @@ public class RenderDataFactory {
 
             int x = i & 31, z = (i >> 5) & 31, y = i >> 10;
             if (y != gridLayer) {
-                //Each layer's samples are read once (window^2 per voxel before), and a single-biome layer is skipped
                 gridLayer = y;
-                int first = -1;
-                layerMixed = false;
-                for (int gz = 0; gz < ext; gz++) {
-                    for (int gx = 0; gx < ext; gx++) {
-                        int biome = this.blendSampleBiome(raw, gx - radius, gz - radius, y, -1, neighborMask, neighborsLoaded);
-                        grid[gx + gz * ext] = biome;
-                        if (biome >= 0) {
-                            if (first < 0) first = biome;
-                            else layerMixed |= biome != first;
-                        }
-                    }
-                }
+                layerMixed = this.beginBlendLayer(raw, y, radius, neighborMask, neighborsLoaded);
             }
             if (!layerMixed) continue;
 
             int centerBiome = (int)((raw[i] >>> 47) & 0x1FF);
             int modelId = (int)((this.sectionData[i * 2] >>> 26) & 0xFFFF);
-            boolean mixed = false;
-            boolean unavailable = false;
-            int red = 0, green = 0, blue = 0;
-            for (int dz = 0; dz < window && !unavailable; dz++) {
-                int row = x + (z + dz) * ext;
-                for (int dx = 0; dx < window; dx++) {
-                    int biome = grid[row + dx];
-                    if (biome < 0) biome = centerBiome;
-                    mixed |= biome != centerBiome;
-                    int colour = colours.colourOf(modelId, biome);
-                    if (colour == -1) { unavailable = true; break; }
-                    red += colour & 0xFF;
-                    green += (colour >>> 8) & 0xFF;
-                    blue += (colour >>> 16) & 0xFF;
-                }
-            }
-            if (!mixed || unavailable) continue;
-            int blended = red / sampleCount | (green / sampleCount) << 8 | (blue / sampleCount) << 16;
+            int blended = this.blendWindow.blend(colours, modelId, x, z, centerBiome);
+            if (blended == -1) continue;
             int index = palette.indexFor(blended);
             if (index < 0) continue;
             long quad = this.sectionData[i * 2];
@@ -505,6 +458,9 @@ public class RenderDataFactory {
         long[] out = this.caveScratch;
         System.arraycopy(raw, 0, out, 0, out.length);
         final var rawModelIds = this.modelMan._unsafeRawAccess();
+        //1.48.0 (M13): last-block memo like prepareSectionData, columns are long runs of one block. Unknown models are not kept
+        int prevBlockId = -1, prevModelId = 0;
+        boolean prevCovers = false;
         for (int z = 0; z < 32; z++) {
             for (int x = 0; x < 32; x++) {
                 long cover = 0;
@@ -513,21 +469,33 @@ public class RenderDataFactory {
                     int idx = WorldSection.getIndex(x, y, z);
                     long block = raw[idx];
                     int modelId = 0;
+                    boolean covers = false;
                     if (!Mapper.isAir(block)) {
                         int blockId = Mapper.getBlockId(block);
-                        modelId = blockId < rawModelIds.length ? rawModelIds[blockId] : -1;
-                        java.lang.invoke.VarHandle.acquireFence();
+                        if (blockId == prevBlockId) {
+                            modelId = prevModelId;
+                            covers = prevCovers;
+                        } else {
+                            modelId = blockId < rawModelIds.length ? rawModelIds[blockId] : -1;
+                            java.lang.invoke.VarHandle.acquireFence();
+                            if (modelId > 0) {
+                                long metadata = this.modelMan.getModelMetadataFromClientId(modelId);
+                                covers = ModelQueries.isFullyOpaque(metadata) && !ModelQueries.isFluid(metadata) && !ModelQueries.containsFluid(metadata);
+                            }
+                            if (modelId >= 0) {
+                                prevBlockId = blockId;
+                                prevModelId = modelId;
+                                prevCovers = covers;
+                            }
+                        }
                     }
                     if (modelId == 0) {//air (or a model that meshes as air)
                         if (covered && (block >>> 56) == 0) {
                             out[idx] = cover & ~(0xFFL << 56);
                         }
-                    } else if (modelId > 0) {
-                        long metadata = this.modelMan.getModelMetadataFromClientId(modelId);
-                        if (ModelQueries.isFullyOpaque(metadata) && !ModelQueries.isFluid(metadata) && !ModelQueries.containsFluid(metadata)) {
-                            covered = true;
-                            cover = block;
-                        }
+                    } else if (covers) {
+                        covered = true;
+                        cover = block;
                     }
                 }
             }
@@ -2833,6 +2801,7 @@ public class RenderDataFactory {
 
         try {
             this.singleBiomeState = 0;
+            this.blendLayer = -1;
             this.applyBiomeBlend(section._unsafeGetRawDataArray(), neighborMsk, CHECK_NEIGHBOR_FACE_OCCLUSION, section.lvl);
             this.applyWaterBlend(section._unsafeGetRawDataArray(), neighborMsk, CHECK_NEIGHBOR_FACE_OCCLUSION, section.lvl);
             this.generateYZFaces();
