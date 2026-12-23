@@ -67,8 +67,10 @@ public class MixinFogRenderer {
         boolean closedIn = clearAir && originalEnd < viewDistance * 0.999f;
 
         // Adjust sky fog so it always looks smooth and doesn't change with render distance
+        //1.48.0 (H9): only in clear air. Under water and in thick fog (boss fog) the sky keeps vanilla's fog; it was
+        // pushed out to the sky fog distance, so the sky showed clear above foggy water
         if (fogMode == FogMode.FOG_SKY && !shortRangeFog) {
-            if (closedIn) return;
+            if (closedIn || !clearAir) return;
             RenderSystem.setShaderFogStart(0.0f);
             RenderSystem.setShaderFogEnd(VoxyConfig.CONFIG.skyFogDistance * 16.0f);
             return;
@@ -81,7 +83,8 @@ public class MixinFogRenderer {
         // while the LODs right behind it did not (a haze provider owns the LOD fog), a pale ring at the hand-over.
         // The close-in is now released by how mild it is: fully below FULL (rain, thunder, sandstorm, dawn mist: a real
         // fog wall), not at all from MILD up (biome fog: clear air, the provider's haze carries the look). In between,
-        // start and end move out by 1 / (1 - release), smoothly, so weather easing in never pops. Whatever stays, vanilla
+        // start and end move out by 1 / (1 - release), smoothly, so weather easing in never pops (near release 1 that is
+        // up to 1000 times: a fog nobody sees, which is what lets it end without a step). Whatever stays, vanilla
         // and the LODs get the same fog (exact, NormalRenderPipeline.applyFogUniforms), so there is no ring either way.
         float closeIn = closedIn ? Math.max(0.0f, originalEnd) / Math.max(viewDistance, 1.0f) : 1.0f;
         float release = closedIn ? voxy$closeInRelease(closeIn) : 1.0f;

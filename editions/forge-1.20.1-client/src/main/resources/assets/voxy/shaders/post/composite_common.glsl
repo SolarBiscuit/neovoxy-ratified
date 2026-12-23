@@ -37,6 +37,8 @@ layout(location = 22) uniform int landBlend;
 //1.46.0: 1 when the fog is vanilla's own (required, or closed in by another mod): the LODs fog at their true distance,
 // exactly like the vanilla terrain next to them. 0: NeoVoxy's optional fog, at twice the distance (the look it is tuned on)
 layout(location = 23) uniform int exactFog;
+//1.48.0: NeoVoxy's optional fog while another mod's closed-in fog is being released: start, end, intensity, density
+layout(location = 24) uniform vec4 fadingFog;
 
 #import <voxy:util/depthutils.glsl>
 #import <voxy:util/fog.glsl>
@@ -156,14 +158,11 @@ vec3 applyLodFog(vec3 rgb, float alpha, vec3 point) {
         return rgb;
     }
     float dist = getFragDistance(fogShape, point);
-    if (exactFog == 0) {
-        dist *= 2.0;
+    if (fadingFog.z > 0.0) {
+        float fading = fogAmount(dist * 2.0, fadingFog.xy, fadingFog.w, false) * fadingFog.z * clamp(builtIn, 0.0, 1.0);
+        rgb = mix(rgb, fogColour.rgb * alpha, clamp(fading, 0.0, 1.0));
     }
-    float linearAmount = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 0.0001), 0.0, 1.0);
-    float fogLerp = linearFog != 0 ? linearAmount : smoothstep(0.0, 1.0, linearAmount);
-    if (fogDensity > 0.0) {
-        fogLerp = (exp(fogDensity * fogLerp) - 1.0) / (exp(fogDensity) - 1.0);
-    }
+    float fogLerp = fogAmount(exactFog == 0 ? dist * 2.0 : dist, fogParams, fogDensity, linearFog != 0);
     return mix(rgb, fogColour.rgb * alpha, clamp(fogLerp * intensity, 0.0, 1.0));
 }
 

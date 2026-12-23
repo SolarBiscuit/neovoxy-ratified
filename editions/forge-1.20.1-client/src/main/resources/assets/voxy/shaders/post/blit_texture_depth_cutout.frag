@@ -17,6 +17,8 @@ layout(location = 8) uniform float fogDensity;
 layout(location = 9) uniform int linearFog;
 //1.46.0: vanilla's own fog (required or closed in): true distance; otherwise NeoVoxy's optional fog at twice it
 layout(location = 23) uniform int exactFog;
+//1.48.0: NeoVoxy's optional fog while another mod's closed-in fog is being released: start, end, intensity, density
+layout(location = 24) uniform vec4 fadingFog;
 #endif
 #endif
 
@@ -97,12 +99,11 @@ void main() {
         // (window depth read as zero-to-one NDC): exactly twice the true distance on 1.20.1, so its look is unchanged.
         // Vanilla's own fog (exactFog) now uses the true distance, like the vanilla terrain next to the LODs
         float dist = getFragDistance(fogShape, extPoint);
-        if (exactFog == 0) dist *= 2.0;
-        float linearAmount = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 0.0001), 0.0, 1.0);
-        float fogLerp = linearFog != 0 ? linearAmount : smoothstep(0.0, 1.0, linearAmount);
-        if (fogDensity > 0.0) {
-            fogLerp = (exp(fogDensity * fogLerp) - 1.0) / (exp(fogDensity) - 1.0);
+        if (fadingFog.z > 0.0) {
+            float fading = fogAmount(dist * 2.0, fadingFog.xy, fadingFog.w, false) * fadingFog.z * clamp(builtIn, 0.0, 1.0);
+            colour.rgb = mix(colour.rgb, fogColour.rgb * colour.a, clamp(fading, 0.0, 1.0));
         }
+        float fogLerp = fogAmount(exactFog == 0 ? dist * 2.0 : dist, fogParams, fogDensity, linearFog != 0);
         //The LOD colour is premultiplied (translucents blended over a 0 clear) and composited that way: fog it so too
         colour.rgb = mix(colour.rgb, fogColour.rgb * colour.a, clamp(fogLerp * intensity, 0.0, 1.0));
     }

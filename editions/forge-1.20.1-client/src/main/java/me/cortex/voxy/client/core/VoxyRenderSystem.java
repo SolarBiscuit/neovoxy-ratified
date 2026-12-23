@@ -163,6 +163,8 @@ public class VoxyRenderSystem {
         this.capturedCloseInRelease = release;
     }
 
+    public float getCapturedCloseInRelease() { return this.capturedCloseInRelease; }
+
     /** F3: which fog the LODs get this frame. */
     public String capturedFogMode() {
         if (this.capturedFogRequired) return "required (vanilla)";

@@ -206,10 +206,20 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         boolean closedInFog = !requiredFog && vrs != null && vrs.isCapturedFogClosedIn();
 
         boolean optionalFog = VoxyConfig.CONFIG.useEnvironmentalFog && VoxyConfig.CONFIG.fogIntensity > 0.0f;
+        float optionalEnd = Math.max(16.0f, VoxyConfig.CONFIG.skyFogDistance * 16.0f
+                * (VoxyConfig.CONFIG.fogDistancePercent / 100.0f));
+        float intensity = Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogIntensity));
+        float density = Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogDensity));
         if (!requiredFog && !closedInFog && optionalFog) {
-            fogEnd = Math.max(16.0f, VoxyConfig.CONFIG.skyFogDistance * 16.0f
-                    * (VoxyConfig.CONFIG.fogDistancePercent / 100.0f));
+            fogEnd = optionalEnd;
             fogStart = fogEnd * 0.5f;
+        }
+        //1.48.0 (H9): while a closed-in fog is being released, NeoVoxy's own fog fades in with it. It started at full
+        // strength in the frame the release completed, so the LODs' haze popped as weather eased in or out
+        if (blit.hasUniform(24)) {
+            boolean fading = closedInFog && optionalFog;
+            org.lwjgl.opengl.GL20C.glUniform4f(24, optionalEnd * 0.5f, optionalEnd,
+                    fading ? intensity * vrs.getCapturedCloseInRelease() : 0.0f, density);
         }
         float fogRange = Math.abs(fogEnd - fogStart);
         boolean useFog = requiredFog || closedInFog ? fogRange > 1.0e-4f : optionalFog && fogRange > 1.0f;
@@ -218,8 +228,8 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
             glUniform2f(4, fogStart, fogEnd);
             glUniform4f(5, fogColor[0], fogColor[1], fogColor[2], 1.0f);
             glUniform1i(6, RenderSystem.getShaderFogShape().getIndex());
-            glUniform1f(7, exact ? 1.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogIntensity)));
-            glUniform1f(8, exact ? 0.0f : Math.max(0.0f, Math.min(1.0f, VoxyConfig.CONFIG.fogDensity)));
+            glUniform1f(7, exact ? 1.0f : intensity);
+            glUniform1f(8, exact ? 0.0f : density);
             //1.46.1: linearFog for every exact fog, closed-in included: linear like vanilla's, and the shaders let no
             // extension scale it away (builtIn). A haze provider that owns the LOD fog switched a closed-in fog off on the
             // LODs only, while vanilla terrain kept it: a fog-coloured ring at the hand-over
