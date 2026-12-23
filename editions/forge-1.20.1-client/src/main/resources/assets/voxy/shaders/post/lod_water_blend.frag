@@ -89,10 +89,13 @@ void main() {
     // a scalar alpha, not the per-channel transmittance of shaded water (Torrente's dual-source keep), so the vanilla
     // seabed below came through untinted and pale. Vanilla draws its own water out to the chunk edge and it is right
     // at this pixel, so it is kept. Debug view: red where this happens
-    bool noSeabed = lodAlpha < 0.98f;
+    //1.48.0 (M27): eased over alpha 0.9 to 0.98; the cut at 0.98 drew an edge where the LOD seabed ends
+    float seabed = smoothstep(0.90f, 0.98f, lodAlpha);
+    bool noSeabed = seabed <= 0.0f;
     if (noSeabed && compositeView == 0) {
         discard;
     }
+    coverage *= seabed;
     vec3 lodRgb = applyLodFog(lod.rgb, lodAlpha, point);
     //Opaque LOD result: the LOD water over what lies under the vanilla water at this pixel
     vec3 under = texelFetch(underWaterColour, ivec2(gl_FragCoord.xy), 0).rgb;

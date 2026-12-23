@@ -365,7 +365,10 @@ void main() {
     #endif
     #ifdef VOXY_EXT_RUN_FRAGMENT
     //Derivatives for the extension normal must be taken before the helper invocations leave
-    vec3 voxyExtGeo = normalize(cross(dFdx(trackLocalPosition), dFdy(trackLocalPosition)));
+    //1.48.0 (M27): a quad seen exactly edge on has no area, and normalising that gave the extensions a NaN normal
+    vec3 voxyExtGeo = cross(dFdx(trackLocalPosition), dFdy(trackLocalPosition));
+    float voxyExtGeoLength = dot(voxyExtGeo, voxyExtGeo);
+    voxyExtGeo = voxyExtGeoLength > 1e-20 ? voxyExtGeo * inversesqrt(voxyExtGeoLength) : vec3(0.0, 1.0, 0.0);
     #endif
 
     //If we are in shaders and are a helper invocation, just exit, as it enables extra performance gains for small sized
