@@ -149,7 +149,7 @@ public class WorldIdentifier {
     public static String getWorldId(WorldIdentifier identifier) {
         String data = identifier.biomeSeed + identifier.key.toString();
         try {
-            return bytesToHex(MessageDigest.getInstance("SHA-256").digest(data.getBytes())).substring(0, 32);
+            return bytesToHex(MessageDigest.getInstance("SHA-256").digest(data.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 32);
         } catch (
                 NoSuchAlgorithmException e) {
             throw new RuntimeException(e);

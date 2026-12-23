@@ -23,8 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Sample the original ColorResolver on the client thread and cache successful results.
  */
 public final class LodTintCache {
-    private static final ConcurrentHashMap<Long, Integer> RESOLVER_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Long, Integer> STATE_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Key, Integer> RESOLVER_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Key, Integer> STATE_CACHE = new ConcurrentHashMap<>();
 
     private LodTintCache() {
     }
@@ -72,7 +72,7 @@ public final class LodTintCache {
         if (resolver == null || biome == null) {
             return vanillaTint(state, biome);
         }
-        long key = resolverKey(resolver, biome);
+        Key key = new Key(resolver, biome);
         Integer cached = RESOLVER_CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -94,7 +94,7 @@ public final class LodTintCache {
         if (state == null || biome == null) {
             return fallback;
         }
-        long key = stateKey(state, biome);
+        Key key = new Key(state, biome);
         Integer cached = STATE_CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -109,7 +109,7 @@ public final class LodTintCache {
         if (state == null || biome == null) {
             return;
         }
-        STATE_CACHE.put(stateKey(state, biome), colour);
+        STATE_CACHE.put(new Key(state, biome), colour);
     }
 
     public static int worldHeight() {
@@ -161,11 +161,19 @@ public final class LodTintCache {
         }
     }
 
-    private static long resolverKey(ColorResolver resolver, Biome biome) {
-        return (((long) System.identityHashCode(resolver)) << 32) ^ (System.identityHashCode(biome) & 0xFFFFFFFFL);
-    }
+    /**
+     * A resolver or block state with a biome, compared by identity. 1.48.0 (M29): the key was their two identity hash
+     * codes in a long; those are 31 bits (25 in some JVMs) and not unique, and a clash gave a block another one's colour.
+     */
+    private record Key(Object source, Biome biome) {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Key key && key.source == this.source && key.biome == this.biome;
+        }
 
-    private static long stateKey(BlockState state, Biome biome) {
-        return (((long) System.identityHashCode(state)) << 32) ^ (System.identityHashCode(biome) & 0xFFFFFFFFL);
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this.source) * 31 + System.identityHashCode(this.biome);
+        }
     }
 }

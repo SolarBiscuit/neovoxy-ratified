@@ -218,7 +218,7 @@ public class TextureUtils {
         minYCheck:
         do {
             for (int x = 0; x < data.width(); x++) {
-                int idx = (minY * data.height()) + x;
+                int idx = (minY * data.width()) + x;
                 if (wasPixelWritten(data, checkMode, idx)) {
                     break minYCheck;//pixel was written too
                 }
@@ -231,7 +231,7 @@ public class TextureUtils {
         maxYCheck:
         do {
             for (int x = data.width() - 1; x != -1; x--) {
-                int idx = (maxY * data.height()) + x;
+                int idx = (maxY * data.width()) + x;
                 if (wasPixelWritten(data, checkMode, idx)) {
                     break maxYCheck;//pixel was written too so break from loop
                 }

@@ -102,7 +102,7 @@ public class WorldConfigStorage<T> {
                                 val = WorldConfigStorage.this.gson.getAdapter(WorldConfigStorage.this.configType).fromJsonTree(valTree);
                             }
 
-                            if (holder.worldConfigs.containsValue(key)) {
+                            if (holder.worldConfigs.containsKey(key)) {
                                 Logger.error("World config contained duplicate worldId keys: " + key + " overriding config");
                             }
                             holder.worldConfigs.put(key, val);

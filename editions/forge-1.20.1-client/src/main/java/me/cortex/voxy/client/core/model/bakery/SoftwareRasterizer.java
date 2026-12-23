@@ -243,7 +243,10 @@ public class SoftwareRasterizer {
         }
 
         //Stencil increment first
-        this.framebuffer[index] += (1L<<32);
+        //1.48.0 (M29): it has 7 bits (32-38) and stops at 127; the 128th layer carried into the metadata bit and the depth
+        if ((this.framebuffer[index]>>>32&0x7F) != 0x7F) {
+            this.framebuffer[index] += (1L<<32);
+        }
 
         //Funny jank depth test
         long depthVal = ((long) (((double)z)*((1<<24)-1)))<<(64-24);
