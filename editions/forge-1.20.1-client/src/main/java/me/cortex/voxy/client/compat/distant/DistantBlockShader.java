@@ -35,14 +35,8 @@ public final class DistantBlockShader {
 
     public static Shader get(AbstractRenderPipeline pipeline, boolean uniformLight) {
         if (patchedOwner != pipeline) {
-            if (patchedShader != null) patchedShader.free();
-            if (patchedUniformShader != null) patchedUniformShader.free();
-            patchedShader = null;
-            patchedUniformShader = null;
+            clearPatched();
             patchedOwner = pipeline;
-            patchFailed = false;
-            patchedFragment = null;
-            patchedFragmentReady = false;
         }
         if (!patchFailed) {
             try {
@@ -83,6 +77,26 @@ public final class DistantBlockShader {
             else shader = selected;
         }
         return selected;
+    }
+
+    /**
+     * 1.47.8 (L5): render thread, when a pipeline is freed. The patched programs and the pipeline itself (with its
+     * traversal, viewports and pack data) stayed referenced here until another pipeline drew a distant block, which after
+     * leaving a world could be never.
+     */
+    public static void onPipelineFreed(AbstractRenderPipeline pipeline) {
+        if (patchedOwner == pipeline) clearPatched();
+    }
+
+    private static void clearPatched() {
+        if (patchedShader != null) patchedShader.free();
+        if (patchedUniformShader != null) patchedUniformShader.free();
+        patchedShader = null;
+        patchedUniformShader = null;
+        patchedOwner = null;
+        patchFailed = false;
+        patchedFragment = null;
+        patchedFragmentReady = false;
     }
 
     public static void bindTextures() {

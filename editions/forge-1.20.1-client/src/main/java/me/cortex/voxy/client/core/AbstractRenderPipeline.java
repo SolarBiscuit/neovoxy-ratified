@@ -592,6 +592,7 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
 
     @Override
     protected void free0() {
+        me.cortex.voxy.client.compat.distant.DistantBlockShader.onPipelineFreed(this);
         this.fb.free();
         if (this.extensionDepthCopy != null) {
             this.extensionDepthCopy.free();

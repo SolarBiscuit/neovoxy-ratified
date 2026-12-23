@@ -46,5 +46,6 @@ public class ClientSessionEvents {
         }
         ChunkLeaveIngest.clear();//1.47.6: it held the last ClientLevel (the whole world) until the next session
         VoxyCommon.shutdownInstance();
+        me.cortex.voxy.client.distantgen.DistantLodGenerator.INSTANCE.onSessionEnd();
     }
 }

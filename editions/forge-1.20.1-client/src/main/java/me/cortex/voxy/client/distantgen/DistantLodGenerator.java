@@ -622,6 +622,15 @@ public final class DistantLodGenerator {
         }
         this.session = null;
         this.pass = null;
+        this.retries.clear();//1.47.8 (L5): each held the closed session (its whole generated-chunk set)
+    }
+
+    /**
+     * 1.47.8 (L5): after the Voxy instance shut down, so no ingest worker can add to the queue any more. Chunks finished
+     * after the server's last tick kept their session here until another single player world ticked.
+     */
+    public void onSessionEnd() {
+        this.ingested.clear();
     }
 
     private void updateRate() {
