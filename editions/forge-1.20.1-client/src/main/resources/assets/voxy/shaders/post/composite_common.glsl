@@ -136,6 +136,7 @@ float lodWindowDepth(vec3 point, float extraBlocks) {
 
 #ifdef VOXY_EXT_FOG
 //@VOXY_EXT_FOG
+#import <voxy:post/ext_fog.glsl>
 #endif
 
 //LOD fog on premultiplied colour (1.46.0: the composites no longer un-premultiply, see lod_composite.frag), at the
@@ -145,12 +146,8 @@ float lodWindowDepth(vec3 point, float extraBlocks) {
 vec3 applyLodFog(vec3 rgb, float alpha, vec3 point) {
     float builtIn = 1.0;
 #ifdef VOXY_EXT_FOG
-    //API 4: extension fog first, on the straight colour; it scales the optional built-in fog below
-    {
-        vec3 straight = rgb / max(alpha, 1e-4);
-        voxyExt_fog(straight, point, length(point), builtIn);
-        rgb = straight * alpha;
-    }
+    //API 4: extension fog first; it scales the optional built-in fog below
+    rgb = extensionFog(rgb, alpha, point, builtIn);
 #endif
     //linearFog 1: vanilla's own fog (required, or closed in, 1.46.1), applied like on the vanilla terrain; extensions
     // (builtIn) only scale NeoVoxy's optional fog

@@ -25,6 +25,7 @@ layout(location = 23) uniform int exactFog;
 
 #if defined(EMIT_COLOUR) && defined(USE_ENV_FOG) && defined(VOXY_EXT_FOG)
 //@VOXY_EXT_FOG
+#import <voxy:post/ext_fog.glsl>
 #else
 #undef VOXY_EXT_FOG
 #endif
@@ -78,18 +79,15 @@ void main() {
 
     #ifdef EMIT_COLOUR
     colour = texture(colourTex, UV.xy);
-    if (colour.a == 0.0) {
+    //1.48.0 (H4): light over nothing (rgb at alpha 0, a shaded water's reflection) is colour too, as in lodHasColour of
+    // composite_common.glsl
+    if (colour.a == 0.0 && max(colour.r, max(colour.g, colour.b)) == 0.0) {
         discard;
     }
     #ifdef USE_ENV_FOG
     float builtIn = 1.0;
     #ifdef VOXY_EXT_FOG
-    {
-        //API 4: extension fog on the exact LOD point, on the straight (not premultiplied) colour
-        vec3 straight = colour.rgb / max(colour.a, 1e-4);
-        voxyExt_fog(straight, extPoint, length(extPoint), builtIn);
-        colour.rgb = straight * colour.a;
-    }
+    colour.rgb = extensionFog(colour.rgb, colour.a, extPoint, builtIn);//API 4, on the exact LOD point
     #endif
     //Vanilla's own fog (linearFog 1: required, or closed in by another mod, 1.46.1) always applies; extensions only scale
     // the optional fog
