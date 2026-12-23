@@ -110,6 +110,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
 
             .compile();
 
+    private static final int LEAF_ROTATIONS_OFFSET = 208;//bindings.glsl SceneUniform.leafRotations, 1536 of the 1776 bytes used
     private final GlBuffer uniform = new GlBuffer(2048).zero();
     private final GlBuffer distanceCountBuffer = new GlBuffer(1024 * 4 + TRANSLUCENT_DRAW_COUNT * 4).zero();
 
@@ -121,6 +122,8 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
     public MDICSectionRenderer(AbstractRenderPipeline pipeline, ModelStore modelStore, BasicSectionGeometryData geometryData) {
         super(pipeline.properties, modelStore, geometryData);
         this.pipeline = pipeline;
+        LeafRotations.write(UploadStream.INSTANCE.upload(this.uniform, LEAF_ROTATIONS_OFFSET, LeafRotations.STD140_BYTES));
+        UploadStream.INSTANCE.commit();
         var level = Minecraft.getInstance().level;
         this.fluidDatumY = level == null ? -1.0e9f : level.getSeaLevel() - (7.0f / 64.0f);
         //The pipeline can be used to transform the renderer in abstract ways
@@ -249,7 +252,9 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
     }
 
     private void uploadUniformBuffer(MDICViewport viewport) {
-        long ptr = UploadStream.INSTANCE.upload(this.uniform, 0, 2048);
+        //1.48.0 (M6): the leaf rotations in the middle of the block never change and are written once (constructor)
+        long ptr = UploadStream.INSTANCE.upload(this.uniform, 0, LEAF_ROTATIONS_OFFSET);
+        final long start = ptr;
 
         var mat = this.uniformMatrix.set(viewport.MVP);//1.45.0: reused (was a new matrix per upload)
         mat.translate(-viewport.innerTranslation.x, -viewport.innerTranslation.y, -viewport.innerTranslation.z);
@@ -291,7 +296,10 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         MemoryUtil.memPutFloat(ptr, me.cortex.voxy.client.compat.environmentalwater.EnvironmentalWaterCompat.shaderFlag()); ptr += 4;//voxyDebug.z: live water sprite
         float leafCubes = me.cortex.voxy.client.core.util.IrisUtil.irisShaderPackEnabled() ? 0.0f : config.getDistantLeafCubeBlocks();
         MemoryUtil.memPutFloat(ptr, leafCubes * leafCubes); ptr += 4;//voxyDebug.w: distant leaf cubes, squared blocks (0 = off)
-        LeafRotations.write(ptr); ptr += LeafRotations.STD140_BYTES;
+        if (ptr - start != LEAF_ROTATIONS_OFFSET) {
+            throw new IllegalStateException("Scene uniform layout changed: the leaf rotations start at " + (ptr - start));
+        }
+        ptr = UploadStream.INSTANCE.upload(this.uniform, LEAF_ROTATIONS_OFFSET + LeafRotations.STD140_BYTES, 2*4*4);
         me.cortex.voxy.client.compat.environmentalwater.EnvironmentalWaterCompat.writeSprite(ptr); ptr += 4*4;//liveWaterSprite
         //extProjection: voxyExt_linearDepth for LOD shader extensions
         MemoryUtil.memPutFloat(ptr, viewport.projection.m22()); ptr += 4;
@@ -543,7 +551,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
         {//Do translucency sorting
             this.prefixSumShader.bind();
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, this.distanceCountBuffer.id);
-            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);//Am unsure if is needed
+            //cmdgen's writes are covered by the barrier after its dispatch
             glDispatchCompute(1,1,1);
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -556,7 +564,7 @@ public class MDICSectionRenderer extends AbstractSectionRenderer<MDICViewport, B
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, this.distanceCountBuffer.id);
 
             glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, viewport.drawCountCallBuffer.id);//This isnt great but its a nice trick to bound it, even if its inefficent ;-;
-            glMemoryBarrier(GL_COMMAND_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT|GL_UNIFORM_BARRIER_BIT);
+            //The dispatch arguments come from cmdgen (barrier above), the sorted counts from the prefix sum (barrier above)
             glDispatchComputeIndirect(0);
             glMemoryBarrier(GL_COMMAND_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);
         }
