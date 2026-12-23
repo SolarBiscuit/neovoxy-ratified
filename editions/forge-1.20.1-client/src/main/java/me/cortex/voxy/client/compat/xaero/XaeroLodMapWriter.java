@@ -715,7 +715,17 @@ public final class XaeroLodMapWriter {
         }
     }
 
+    /**
+     * 1.48.0: the tile's 256 map blocks are made between a check and the write, not while holding the region's locks that
+     * World Map's own threads (saving, texture building) wait for.
+     */
     private Outcome commit(Object mp, LodTileExtractor.PreparedTile tile, boolean replaceCoarse) throws Throwable {
+        Outcome outcome = this.commit(mp, tile, replaceCoarse, null);
+        return outcome != null ? outcome : this.commit(mp, tile, replaceCoarse, this.makeBlocks(mp, tile));
+    }
+
+    /** With {@code blocks} null nothing is written, and null means the tile can be. */
+    private Outcome commit(Object mp, LodTileExtractor.PreparedTile tile, boolean replaceCoarse, Object[] blocks) throws Throwable {
         var h = this.h;
         int tileChunkX = tile.chunkX() >> 2;
         int tileChunkZ = tile.chunkZ() >> 2;
@@ -745,6 +755,7 @@ public final class XaeroLodMapWriter {
                         return Outcome.ALREADY_ON_MAP;
                     }
                 }
+                if (blocks == null) return null;
                 h.setBeingWritten.invoke(region, true);
                 if (tileChunk == null) {
                     tileChunk = h.newMapTileChunk.invoke(region, tileChunkX, tileChunkZ);
@@ -756,13 +767,35 @@ public final class XaeroLodMapWriter {
             }
             if ((int) h.tileChunkGetLoadState.invoke(tileChunk) != 2) return Outcome.DEFERRED;
             if ((boolean) h.shouldDownloadFromPBO.invoke(h.getLeafTexture.invoke(tileChunk))) return Outcome.DEFERRED;
-            this.writePixels(mp, region, tileChunk, createdTileChunk, localX, localZ, insideX, insideZ, tile);
+            this.writePixels(mp, region, tileChunk, createdTileChunk, localX, localZ, insideX, insideZ, tile, blocks);
             return Outcome.COMMITTED;
         }
     }
 
+    private Object[] makeBlocks(Object mp, LodTileExtractor.PreparedTile tile) throws Throwable {
+        var h = this.h;
+        Object overlayManager = h.getOverlayManager.invoke(mp);
+        var blocks = new Object[256];
+        for (int i = 0; i < 256; i++) {
+            Object block = h.newMapBlock.invoke();
+            h.prepareForWriting.invoke(block, tile.worldBottomY());
+            var runs = tile.overlays()[i];
+            if (runs != null) {
+                for (var run : runs) {
+                    Object overlay = h.newOverlay.invoke(run.state(), run.light(), run.glowing());
+                    h.increaseOpacity.invoke(overlay, run.opacity());
+                    h.addOverlay.invoke(block, h.getOriginal.invoke(overlayManager, overlay));
+                }
+            }
+            h.blockWrite.invoke(block, tile.floorState()[i], (int) tile.floorY()[i], (int) tile.topY()[i],
+                    (ResourceKey<?>) tile.biome()[i], tile.light()[i], tile.glowing()[i], false);
+            blocks[i] = block;
+        }
+        return blocks;
+    }
+
     private void writePixels(Object mp, Object region, Object tileChunk, boolean createdTileChunk, int localX, int localZ,
-                             int insideX, int insideZ, LodTileExtractor.PreparedTile tile) throws Throwable {
+                             int insideX, int insideZ, LodTileExtractor.PreparedTile tile, Object[] blocks) throws Throwable {
         var h = this.h;
         Object mapTile = h.getTile.invoke(tileChunk, insideX, insideZ);
         if (mapTile == null) {
@@ -770,23 +803,9 @@ public final class XaeroLodMapWriter {
             mapTile = h.poolGet.invoke(pool, (String) h.getCurrentDimension.invoke(mp), tile.chunkX(), tile.chunkZ());
             h.tileChunkSetChanged.invoke(tileChunk, true);
         }
-        Object overlayManager = h.getOverlayManager.invoke(mp);
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                int i = x * 16 + z;
-                Object block = h.newMapBlock.invoke();
-                h.prepareForWriting.invoke(block, tile.worldBottomY());
-                var runs = tile.overlays()[i];
-                if (runs != null) {
-                    for (var run : runs) {
-                        Object overlay = h.newOverlay.invoke(run.state(), run.light(), run.glowing());
-                        h.increaseOpacity.invoke(overlay, run.opacity());
-                        h.addOverlay.invoke(block, h.getOriginal.invoke(overlayManager, overlay));
-                    }
-                }
-                h.blockWrite.invoke(block, tile.floorState()[i], (int) tile.floorY()[i], (int) tile.topY()[i],
-                        (ResourceKey<?>) tile.biome()[i], tile.light()[i], tile.glowing()[i], false);
-                h.setBlock.invoke(mapTile, x, z, block);
+                h.setBlock.invoke(mapTile, x, z, blocks[x * 16 + z]);
             }
         }
         h.setWorldInterpretationVersion.invoke(mapTile, 1);
