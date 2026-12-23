@@ -10,6 +10,8 @@ displayName="NeoVoxy: Forge+"
 description="Fork of 1.20.1 NeoVoxy with explicit compatibility for visual mods and shaders."
 authors="SolarBiscuit, Cortex, JohnSnow"
 logoFile="assets/voxy/icon.png"
+# Client only: without this the server list marks every Forge server that does not have the mod as incompatible
+displayTest="IGNORE_ALL_VERSION"
 
 [[dependencies.voxy]]
 modId="forge"
