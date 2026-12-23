@@ -22,10 +22,16 @@ public class WindowsTaskbar extends COMInvoker implements Taskbar.ITaskbar {
         this.setPointer(itaskbar3res.getValue());
         this.hwnd = new WinDef.HWND(new Pointer(GLFWNativeWin32.glfwGetWin32Window(windowId)));
 
-        this.invokeNative(3); // HrInit
+        try {
+            this.invokeNative(3); // HrInit
+        } catch (RuntimeException e) {
+            this.close();//1.47.8: the caller falls back to the no-op and has nothing to close
+            throw e;
+        }
     }
 
     private void invokeNative(int ventry, Object... objects) {
+        if (this.getPointer() == null) return;//Closed: a call through the null pointer would crash the JVM
         Object[] args = new Object[objects.length+1];
         args[0] = this.getPointer();
         System.arraycopy(objects, 0, args, 1, objects.length);
@@ -34,10 +40,22 @@ public class WindowsTaskbar extends COMInvoker implements Taskbar.ITaskbar {
         }
     }
 
+    //1.47.8 (L6): safe to call twice, and a failing SetProgressState (the window is already gone) no longer skips the
+    // release. Release returns the remaining reference count, not an HRESULT, so it does not go through invokeNative
+    @Override
     public void close() {
-        this.invokeNative(10, this.hwnd, 0); // SetProgressState TBPF_NOPROGRESS (0x00000000)
-        this.invokeNative(2); // Release
-        this.setPointer(null);
+        if (this.getPointer() == null) return;
+        try {
+            this.setIsNone();
+        } catch (RuntimeException e) {
+            me.cortex.voxy.common.Logger.warn("Could not clear the taskbar progress: " + e);
+        } finally {
+            try {
+                this._invokeNativeInt(2, new Object[]{this.getPointer()}); // Release
+            } finally {
+                this.setPointer(null);
+            }
+        }
     }
 
     @Override

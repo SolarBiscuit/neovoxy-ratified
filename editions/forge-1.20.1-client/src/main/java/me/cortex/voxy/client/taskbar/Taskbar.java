@@ -12,6 +12,9 @@ public abstract class Taskbar {
         void setIsProgression();
         void setIsPaused();
         void setIsError();
+
+        /** Clears the progress state and releases native resources; every later call does nothing. */
+        void close();
     }
 
     public static class NoopTaskbar implements ITaskbar {
@@ -31,6 +34,9 @@ public abstract class Taskbar {
 
         @Override
         public void setIsError() {}
+
+        @Override
+        public void close() {}
     }
 
     public static final ITaskbar INSTANCE = createInterface();
