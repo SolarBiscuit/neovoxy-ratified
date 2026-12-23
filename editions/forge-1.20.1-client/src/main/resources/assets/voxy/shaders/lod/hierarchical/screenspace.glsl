@@ -183,10 +183,17 @@ bool isCulledByHiz() {
     miplevel = clamp(miplevel, 0, textureQueryLevels(hizDepthSampler)-1);
 
     int ml = int(miplevel);
-    ivec2 levelSize = textureSize(hizDepthSampler, ml);
-    vec2 scale = fullSize/float(2<<ml);
-    ivec2 mxbb = min(ivec2(ceil(_maxBB.xy*scale)),levelSize-1);
-    ivec2 mnbb = clamp(ivec2(floor(_minBB.xy*scale)),ivec2(0),levelSize-1);
+    //1.48.0 (M5): at most 4x4 texels. The box spans 2 to 4 texels at this level and could touch 6x6 of them (one was
+    // added past its end); half a pixel around the box is enough, and a box over more than 4 goes one level up
+    ivec2 levelSize, mxbb, mnbb;
+    for (;; ml++) {
+        levelSize = textureSize(hizDepthSampler, ml);
+        vec2 scale = fullSize/float(2<<ml);
+        vec2 pad = vec2(0.5f/float(2<<ml));
+        mxbb = clamp(ivec2(floor(_maxBB.xy*scale + pad)),ivec2(0),levelSize-1);
+        mnbb = clamp(ivec2(floor(_minBB.xy*scale - pad)),ivec2(0),levelSize-1);
+        if (all(lessThan(mxbb-mnbb, ivec2(4))) || ml >= textureQueryLevels(hizDepthSampler)-1) break;
+    }
 
     float depthTestAgainst;
     #ifdef USE_REVERSE_Z

@@ -31,6 +31,8 @@ void main() {
         // LOD texel nearby with colour (what lies behind), within 4 texels (Gale's sway at the band, zoom included).
         //1.46.0: opaque texels first (a translucent texel over nothing is not what lies behind a leaf), compared by
         // depth (monotonic along nearby rays) instead of one unprojection per tap
+        //1.48.0 (M5): 24 taps, the 8 directions at 1, 2 and 4 texels, instead of all 80 around the pixel. The search wants
+        // any texel of the terrain behind the leaf, and that terrain is wider than the gaps between the taps
         vec3 skyCheck;
         float skyDepth;
         if (!vanillaSurface(UV, skyCheck, skyDepth)) {
@@ -39,8 +41,8 @@ void main() {
             bool foundAny = false;
             ivec2 bestTexel = lodTexel;
             float bestDepth = lodDepth;
-            for (int i = 0; i < 81; i++) {
-                ivec2 offset = ivec2(i % 9 - 4, i / 9 - 4);
+            for (int i = 0; i < 27; i++) {
+                ivec2 offset = ivec2(i % 3 - 1, (i / 3) % 3 - 1) * (1 << (i / 9));
                 if (offset == ivec2(0)) continue;
                 ivec2 texel = clamp(lodTexel + offset, ivec2(0), lodSize - 1);
                 float tapDepth = texelFetch(lodDepthTex, texel, 0).r;
