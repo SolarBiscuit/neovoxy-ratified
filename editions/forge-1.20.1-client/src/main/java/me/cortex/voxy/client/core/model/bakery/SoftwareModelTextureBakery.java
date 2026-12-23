@@ -1,6 +1,5 @@
 package me.cortex.voxy.client.core.model.bakery;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -39,7 +38,6 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
-import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -109,6 +107,18 @@ public class SoftwareModelTextureBakery {
     public static void invalidateAtlasSnapshot() {
         synchronized (SNAPSHOT_LOCK) {
             snapshotGeneration++;
+        }
+    }
+
+    /**
+     * Session end, after the renderer is gone: lets go of the atlas copy (4 bytes per texel, up to 512 MB of native
+     * memory with big packs). 1.48.0 (M15): it used to stay until the game closed. The next renderer reads it again.
+     */
+    public static void releaseAtlasSnapshot() {
+        synchronized (SNAPSHOT_LOCK) {
+            sharedSnapshot = null;//Its buffer goes with the next GC, like one that is replaced: bake threads may read it
+            sharedAtlasUpload = null;
+            sharedAtlasId = -1;
         }
     }
 
@@ -493,67 +503,10 @@ public class SoftwareModelTextureBakery {
     private record BushySpritePick(TextureAtlasSprite sprite, boolean tinted) {
     }
 
+    // 1.48.0 (M15): always from the atlas snapshot. The sprite's own image was looked up by its Mojang field name, which
+    // does not exist in a real game (Forge runs on SRG names), so this is what players have always seen; reading that
+    // image from this thread would also race a resource reload that closes it
     private int[] downsampleBushySprite(TextureAtlasSprite sprite, int dst, int minPixels) {
-        int[] fromImage = downsampleNativeImage(sprite, dst, minPixels);
-        if (fromImage != null) {
-            return fromImage;
-        }
-        return downsampleFromAtlasUvs(sprite, dst, minPixels);
-    }
-
-    private static NativeImage originalSpriteImage(TextureAtlasSprite sprite) {
-        Object contents = sprite.contents();
-        Class<?> clz = contents.getClass();
-        while (clz != null && clz != Object.class) {
-            for (String name : new String[] {"originalImage", "image", "mainImage"}) {
-                try {
-                    Field field = clz.getDeclaredField(name);
-                    field.setAccessible(true);
-                    Object value = field.get(contents);
-                    if (value instanceof NativeImage image && image.getWidth() > 0 && image.getHeight() > 0) {
-                        return image;
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            clz = clz.getSuperclass();
-        }
-        return null;
-    }
-
-    private static int[] downsampleNativeImage(TextureAtlasSprite sprite, int dst, int minPixels) {
-        NativeImage image = originalSpriteImage(sprite);
-        if (image == null) {
-            return null;
-        }
-        int srcW = Math.min(sprite.contents().width(), image.getWidth());
-        int srcH = Math.min(sprite.contents().height(), image.getHeight());
-        if (srcW <= 0 || srcH <= 0) {
-            return null;
-        }
-        int[] out = new int[dst * dst];
-        int written = 0;
-        // A 16px leaf sprite covers one block; the card is 2x2 blocks, so repeat it like vanilla instead of stretching
-        boolean repeat = srcW * 2 <= dst && srcH * 2 <= dst;
-        for (int y = 0; y < dst; y++) {
-            int sy = repeat ? y % srcH : Math.min(srcH - 1, (int) ((y + 0.5f) * srcH / dst));
-            int cy = Math.max(0, Math.min(image.getHeight() - 1, sy));
-            for (int x = 0; x < dst; x++) {
-                int sx = repeat ? x % srcW : Math.min(srcW - 1, (int) ((x + 0.5f) * srcW / dst));
-                int cx = Math.max(0, Math.min(image.getWidth() - 1, sx));
-                int px = image.getPixelRGBA(cx, cy);
-                if (isDarkCutoutTexel(px)) {
-                    out[y * dst + x] = 0;
-                    continue;
-                }
-                out[y * dst + x] = px;
-                written++;
-            }
-        }
-        return written >= minPixels ? out : null;
-    }
-
-    private int[] downsampleFromAtlasUvs(TextureAtlasSprite sprite, int dst, int minPixels) {
         if (this.rasterizer.getSamplerTexture() == null) {
             return null;
         }
