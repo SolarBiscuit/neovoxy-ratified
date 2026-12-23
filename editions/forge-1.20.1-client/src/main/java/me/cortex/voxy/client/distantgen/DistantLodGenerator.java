@@ -19,15 +19,10 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkStatus;
-import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraft.world.level.chunk.PalettedContainer;
-import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -565,9 +560,10 @@ public final class DistantLodGenerator {
             } else if (hasSky && i > highestFilled) {
                 sl = OPEN_SKY;
             }
-            // The chunk stays loaded and block-ticking while Voxy's workers read the section later: hand them a copy
+            // The chunk stays loaded and block-ticking while Voxy's workers read the section later: rawIngest copies it
+            // on this thread. 1.48.0 (M11): it was copied here as well, on the server thread, for every section
             remaining.incrementAndGet();
-            if (VoxelIngestService.rawIngest(engine, copySection(section), pos.x, sectionY, pos.z, bl, sl, sectionDone)) {
+            if (VoxelIngestService.rawIngest(engine, section, pos.x, sectionY, pos.z, bl, sl, sectionDone)) {
                 any = true;
             } else {
                 remaining.decrementAndGet();//skipped (all air) or not queued: nothing to wait for
@@ -575,14 +571,6 @@ public final class DistantLodGenerator {
         }
         sectionDone.run();
         return any;
-    }
-
-    private static LevelChunkSection copySection(LevelChunkSection section) {
-        PalettedContainerRO<Holder<Biome>> biomes = section.getBiomes();
-        if (biomes instanceof PalettedContainer<Holder<Biome>> container) {
-            biomes = container.copy();
-        }
-        return new LevelChunkSection(section.getStates().copy(), biomes);
     }
 
     private static ServerPlayer hostPlayer(IntegratedServer server) {
