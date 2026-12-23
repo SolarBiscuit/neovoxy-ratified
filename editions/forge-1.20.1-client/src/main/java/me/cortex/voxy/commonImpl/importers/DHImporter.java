@@ -115,21 +115,44 @@ public class DHImporter implements IDataImporter {
 
         String con = "jdbc:sqlite:" + file.getPath();
         this.db = openDatabase(con);
-        this.service = servicePool.createService(()->{
+        try {
+            this.service = this.createService(con, servicePool, rateLimiter);
+        } catch (Throwable t) {//Nobody gets this importer to shut it down
             try {
-                var dataFetchStmt = this.db.prepareStatement("SELECT Data,ColumnGenerationStep,Mapping FROM FullData WHERE DetailLevel = 0 AND PosX = ? AND PosZ = ?;");
+                this.db.close();
+            } catch (SQLException e) {
+                t.addSuppressed(e);
+            }
+            throw t;
+        }
+    }
+
+    /**
+     * 1.48.0: a connection per worker. They shared one, and a SQLite connection runs one statement at a time: every
+     * worker waited while another one read its row.
+     */
+    private Service createService(String con, ServiceManager servicePool, BooleanSupplier rateLimiter) {
+        return servicePool.createService(()->{
+            var workerDb = openDatabase(con);
+            try {
+                var dataFetchStmt = workerDb.prepareStatement("SELECT Data,ColumnGenerationStep,Mapping FROM FullData WHERE DetailLevel = 0 AND PosX = ? AND PosZ = ?;");
                 var ctx = new WorkCTX(dataFetchStmt, this.worldHeightSections*16);
                 return new Pair<>(()->{
                     this.importSection(dataFetchStmt, ctx, this.tasks.poll());
                 },()->{
                     ctx.free();
-                    try {
+                    try (workerDb) {
                         dataFetchStmt.close();
                     } catch (SQLException e) {
                         throw new RuntimeException(e);
                     }
                 });
-            } catch (SQLException e) {
+            } catch (Throwable e) {
+                try {
+                    workerDb.close();
+                } catch (SQLException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
                 throw new RuntimeException(e);
             }
         }, 10, "DH Importer", rateLimiter);
