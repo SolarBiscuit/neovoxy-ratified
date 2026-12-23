@@ -714,6 +714,9 @@ public class VoxyRenderSystem {
          */
     }
 
+    private static final int[] WATER_BLEND_UNITS = {0, 3, 4, 5};
+    private final int[] waterViewport = new int[4];
+
     /**
      * After vanilla translucent terrain (Sodium translucent pass): the smooth water handoff of the circular transition
      * (NormalRenderPipeline.renderWaterBlend). Every piece of GL state it touches is restored.
@@ -723,31 +726,13 @@ public class VoxyRenderSystem {
                 || this.renderFailed || IrisUtil.irisShaderPackEnabled()) {
             return;
         }
+        //1.48.0 (M2): only what GlStateManager does not track is asked for (Embeddium binds its program and VAO raw)
         int program = glGetInteger(org.lwjgl.opengl.GL20C.GL_CURRENT_PROGRAM);
         int vao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
         int drawFb = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
-        int[] viewportDims = new int[4];
+        int[] viewportDims = this.waterViewport;
         glGetIntegerv(GL_VIEWPORT, viewportDims);
-        boolean blend = glIsEnabled(GL_BLEND);
-        int blendSrcRgb = glGetInteger(org.lwjgl.opengl.GL14C.GL_BLEND_SRC_RGB);
-        int blendDstRgb = glGetInteger(org.lwjgl.opengl.GL14C.GL_BLEND_DST_RGB);
-        int blendSrcAlpha = glGetInteger(org.lwjgl.opengl.GL14C.GL_BLEND_SRC_ALPHA);
-        int blendDstAlpha = glGetInteger(org.lwjgl.opengl.GL14C.GL_BLEND_DST_ALPHA);
-        boolean depthTest = glIsEnabled(GL_DEPTH_TEST);
-        int depthFunc = glGetInteger(GL_DEPTH_FUNC);
-        boolean depthMask = glGetBoolean(GL_DEPTH_WRITEMASK);
         boolean stencil = glIsEnabled(GL_STENCIL_TEST);
-        boolean cull = glIsEnabled(GL_CULL_FACE);
-        int activeTexture = glGetInteger(org.lwjgl.opengl.GL13C.GL_ACTIVE_TEXTURE);
-        int[] units = {0, 3, 4, 5};
-        int[] textures = new int[units.length];
-        int[] samplers = new int[units.length];
-        for (int i = 0; i < units.length; i++) {
-            org.lwjgl.opengl.GL13C.glActiveTexture(org.lwjgl.opengl.GL13C.GL_TEXTURE0 + units[i]);
-            textures[i] = glGetInteger(GL_TEXTURE_BINDING_2D);
-            samplers[i] = glGetInteger(org.lwjgl.opengl.GL33C.GL_SAMPLER_BINDING);
-        }
-        int elementBuffer = glGetInteger(org.lwjgl.opengl.GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING);
         me.cortex.voxy.client.diag.GlErrorCounter.enter();
         try {
             glDisable(GL_CULL_FACE);
@@ -755,23 +740,12 @@ public class VoxyRenderSystem {
         } catch (Throwable t) {
             this.disableAfterFailure("blending LOD water", t);
         } finally {
-            for (int i = 0; i < units.length; i++) {
-                org.lwjgl.opengl.GL45C.glBindTextureUnit(units[i], textures[i]);
-                glBindSampler(units[i], samplers[i]);
-            }
-            org.lwjgl.opengl.GL13C.glActiveTexture(activeTexture);
+            me.cortex.voxy.client.core.util.VanillaGlState.apply(WATER_BLEND_UNITS);
             glUseProgram(program);
-            glBindVertexArray(vao);
-            org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.GL15C.GL_ELEMENT_ARRAY_BUFFER, elementBuffer);
+            glBindVertexArray(vao);//brings its element buffer binding with it
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFb);
             glViewport(viewportDims[0], viewportDims[1], viewportDims[2], viewportDims[3]);
-            if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-            org.lwjgl.opengl.GL14C.glBlendFuncSeparate(blendSrcRgb, blendDstRgb, blendSrcAlpha, blendDstAlpha);
-            if (depthTest) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-            glDepthFunc(depthFunc);
-            glDepthMask(depthMask);
             if (stencil) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
-            if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
             me.cortex.voxy.client.diag.GlErrorCounter.exit("water blend");
         }
     }

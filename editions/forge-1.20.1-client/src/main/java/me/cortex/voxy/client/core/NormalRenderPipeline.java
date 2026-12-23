@@ -473,7 +473,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         if (this.waterBlendBlit == null) {
             this.waterBlendBlit = fogBlit(this.properties, "voxy:post/lod_water_blend.frag");
         }
-        glBindFramebuffer(GL_FRAMEBUFFER, this.waterBlendTarget);
+        glBindFramebuffer(org.lwjgl.opengl.GL30C.GL_DRAW_FRAMEBUFFER, this.waterBlendTarget);//the read binding stays the caller's
         org.lwjgl.opengl.GL11C.glViewport(0, 0, this.waterBlendWidth, this.waterBlendHeight);
         glDisable(GL_STENCIL_TEST);
         this.waterBlendBlit.bind();
@@ -487,7 +487,6 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         org.lwjgl.opengl.GL11C.glDepthFunc(org.lwjgl.opengl.GL11C.GL_LEQUAL);//vanilla's depth convention
         org.lwjgl.opengl.GL11C.glDepthMask(false);
         this.waterBlendBlit.blit();
-        org.lwjgl.opengl.GL11C.glDepthMask(true);
         glBindTextureUnit(6, 0);
     }
 
