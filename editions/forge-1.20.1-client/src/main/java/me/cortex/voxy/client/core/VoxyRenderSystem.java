@@ -142,17 +142,19 @@ public class VoxyRenderSystem {
      * Unbinds texture units 0-15 after a LOD pass: NeoVoxy's 0-7 and the extensions' 8-15 (1.45.1: units 12-15 and
      * non-2D targets stayed bound, so Lumis's 3D volumes leaked into other mods' draws). Raw, every target and the
      * sampler of each unit; then GlStateManager's cache (2D, units 0-11) is put in step, since extensions bind with raw
-     * GL the cache does not see. Leaves unit 11 active, as before.
+     * GL the cache does not see. 1.48.0: the unit that was active stays active (it was left at 11).
      */
     private static void unbindTextureUnits() {
         for (int i = 0; i < 16; i++) {
             org.lwjgl.opengl.GL45C.glBindTextureUnit(i, 0);
             glBindSampler(i, 0);
         }
+        int active = GlStateManager._getActiveTexture();//cached, no driver query
         for (int i = 0; i < 12; i++) {
             GlStateManager._activeTexture(GlConst.GL_TEXTURE0+i);
             GlStateManager._bindTexture(0);
         }
+        GlStateManager._activeTexture(active);
     }
 
     /** LOD rendering stopped after an error (until an explicit rebuild). */
@@ -287,11 +289,10 @@ public class VoxyRenderSystem {
             releaseCoreComponents(world, modelService, renderGen, nodeManager, nodeCleaner, traversal, geometryData, geometryBuffer);
             world.releaseRef();
             throw e;
+        } finally {
+            this.bufferBindings.restore();//1.48.0: after a failure too (creation is tried again, rendering goes on)
+            unbindTextureUnits();
         }
-
-        this.bufferBindings.restore();
-
-        unbindTextureUnits();
     }
 
     public void detachIrisTargets() {
@@ -714,7 +715,7 @@ public class VoxyRenderSystem {
          */
     }
 
-    private static final int[] WATER_BLEND_UNITS = {0, 3, 4, 5};
+    private static final int[] WATER_BLEND_UNITS = {0, 3, 4, 5, 6};//1.48.0 (M7): 6 stayed bound to nothing
     private final int[] waterViewport = new int[4];
 
     /**

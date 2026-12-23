@@ -487,7 +487,6 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         org.lwjgl.opengl.GL11C.glDepthFunc(org.lwjgl.opengl.GL11C.GL_LEQUAL);//vanilla's depth convention
         org.lwjgl.opengl.GL11C.glDepthMask(false);
         this.waterBlendBlit.blit();
-        glBindTextureUnit(6, 0);
     }
 
     @Override
