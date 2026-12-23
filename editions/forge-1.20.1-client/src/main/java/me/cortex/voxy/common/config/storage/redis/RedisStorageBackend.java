@@ -24,9 +24,21 @@ public class RedisStorageBackend extends StorageBackend {
     }
 
     public RedisStorageBackend(String host, int port, String prefix, String user, String password) {
+        this(host, port, prefix, user, password, false);
+    }
+
+    /** @param tls 1.48.0, opt-in: encrypted, and the server's certificate must be valid for {@code host} */
+    public RedisStorageBackend(String host, int port, String prefix, String user, String password, boolean tls) {
         //1.47.6: credentials go to the pool (it authenticates each new connection) instead of an AUTH before every
         // operation, and connect/read time out after 5 s instead of hanging a storage thread on a dead server
-        this.pool = new JedisPool(new org.apache.commons.pool2.impl.GenericObjectPoolConfig<>(), host, port, 5000, user, password);
+        var client = redis.clients.jedis.DefaultJedisClientConfig.builder().timeoutMillis(5000).user(user).password(password);
+        if (tls) {
+            var parameters = new javax.net.ssl.SSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");//Jedis does not compare the host name by itself
+            client.ssl(true).sslParameters(parameters);
+        }
+        this.pool = new JedisPool(new org.apache.commons.pool2.impl.GenericObjectPoolConfig<>(),
+                new redis.clients.jedis.HostAndPort(host, port), client.build());
         this.user = user;
         this.password = password;
         this.WORLD = (prefix+"world_sections").getBytes(StandardCharsets.UTF_8);
@@ -140,10 +152,15 @@ public class RedisStorageBackend extends StorageBackend {
         public String host;
         public int port;
         public String prefix;
+        //Optional; 1.48.0
+        public String user;
+        public String password;
+        public boolean tls = false;
 
         @Override
         public StorageBackend build(ConfigBuildCtx ctx) {
-            return new RedisStorageBackend(this.host, this.port, ctx.substituteString(this.prefix));
+            return new RedisStorageBackend(this.host, this.port, ctx.substituteString(this.prefix),
+                    this.user, this.password, this.tls);
         }
 
         public static String getConfigTypeName() {
