@@ -32,6 +32,7 @@ import me.cortex.voxy.client.core.rendering.util.UploadStream;
 import me.cortex.voxy.client.core.util.GPUTiming;
 import me.cortex.voxy.client.core.util.IrisUtil;
 import me.cortex.voxy.common.Logger;
+import me.cortex.voxy.common.util.TrackedObject;
 import me.cortex.voxy.common.thread.ServiceManager;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.commonImpl.VoxyCommon;
@@ -228,9 +229,17 @@ public class VoxyRenderSystem {
                 this.geometryData = geometryData = new BasicSectionGeometryData(
                         me.cortex.voxy.client.core.rendering.util.VramBudget.maxSectionCount(geometryBuffer.size()), geometryBuffer);
 
-                this.nodeManager = nodeManager = new AsyncNodeManager(1 << 21, geometryData, renderGen);
-                this.nodeCleaner = nodeCleaner = new NodeCleaner(nodeManager);
-                this.traversal = traversal = new HierarchicalOcclusionTraverser(nodeManager, nodeCleaner, renderGen);
+                //Shared streams exist before anything counts as part of a failed constructor
+                java.util.Objects.requireNonNull(UploadStream.INSTANCE);
+                java.util.Objects.requireNonNull(me.cortex.voxy.client.core.rendering.util.DownloadStream.INSTANCE);
+                java.util.Objects.requireNonNull(me.cortex.voxy.client.core.rendering.util.SharedIndexBuffer.INSTANCE);
+                final var geometry = geometryData;
+                final var meshes = renderGen;
+                final var nodes = TrackedObject.freeOnFailure(() -> new AsyncNodeManager(1 << 21, geometry, meshes));
+                this.nodeManager = nodeManager = nodes;
+                final var cleaner = TrackedObject.freeOnFailure(() -> new NodeCleaner(nodes));
+                this.nodeCleaner = nodeCleaner = cleaner;
+                this.traversal = traversal = TrackedObject.freeOnFailure(() -> new HierarchicalOcclusionTraverser(nodes, cleaner, meshes));
             }
 
             this.pipeline = RenderPipelineFactory.createPipeline(this.properties, nodeManager, nodeCleaner, traversal, this::frexStillHasWork);
@@ -243,9 +252,7 @@ public class VoxyRenderSystem {
                 traversal.lateStageCompile(this.pipeline);
 
 
-                var sectionRenderer = backendFactory.create(this.pipeline, modelService.getStore(), geometryData);
-                this.pipeline.setSectionRenderer(sectionRenderer);
-                this.viewportSelector = new ViewportSelector<>(sectionRenderer::createViewport);
+                this.createSectionRenderer();
                 this.shaderPassReady = true;
             }
 
@@ -325,9 +332,7 @@ public class VoxyRenderSystem {
         }
         this.pipeline.setupExtraModelBakeryData(this.modelService);
         this.traversal.lateStageCompile(this.pipeline);
-        var sectionRenderer = getRenderBackendFactory().create(this.pipeline, this.modelService.getStore(), this.geometryData);
-        this.pipeline.setSectionRenderer(sectionRenderer);
-        this.viewportSelector = new ViewportSelector<>(sectionRenderer::createViewport);
+        this.createSectionRenderer();
         this.chunkBoundRenderer = new ChunkBoundRenderer(this.pipeline);
         if (sections == null) {
             //Iris reloads detach (and free) the previous bound renderer first, so there is nothing to carry over
@@ -342,6 +347,13 @@ public class VoxyRenderSystem {
         }
         this.shaderPassReady = true;
         Logger.info("Rebuilt Voxy shader pipeline as " + this.pipeline.getClass().getSimpleName());
+    }
+
+    private void createSectionRenderer() {
+        var sectionRenderer = TrackedObject.freeOnFailure(() ->
+                getRenderBackendFactory().create(this.pipeline, this.modelService.getStore(), this.geometryData));
+        this.pipeline.setSectionRenderer(sectionRenderer);
+        this.viewportSelector = new ViewportSelector<>(() -> TrackedObject.freeOnFailure(sectionRenderer::createViewport));
     }
 
     private void freeShaderPipelineObjects() {

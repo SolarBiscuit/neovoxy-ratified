@@ -36,6 +36,35 @@ public abstract class TrackedObject {
             this.leak = null;
             this.cleanable = null;
         }
+        var construction = CONSTRUCTION.get();
+        if (construction != null) construction.add(this);
+    }
+
+    private static final ThreadLocal<java.util.ArrayList<TrackedObject>> CONSTRUCTION = new ThreadLocal<>();
+
+    /**
+     * Runs a constructor that makes several tracked objects (buffers, shaders, framebuffers); when it throws, the ones
+     * this thread made meanwhile are freed, newest first. 1.48.0 (M16): most of them live in fields, so nobody could free
+     * them then, and a failed LOD renderer (video memory full, a shader that does not compile) is created again.
+     */
+    public static <T> T freeOnFailure(java.util.function.Supplier<T> constructor) {
+        var outer = CONSTRUCTION.get();
+        var made = new java.util.ArrayList<TrackedObject>();
+        CONSTRUCTION.set(made);
+        try {
+            return constructor.get();
+        } catch (Throwable t) {
+            for (int i = made.size() - 1; i >= 0; i--) {
+                try {
+                    if (!made.get(i).isFreed()) made.get(i).free();
+                } catch (Throwable suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+            }
+            throw t;
+        } finally {
+            if (outer == null) CONSTRUCTION.remove(); else CONSTRUCTION.set(outer);
+        }
     }
 
     protected void free0() {

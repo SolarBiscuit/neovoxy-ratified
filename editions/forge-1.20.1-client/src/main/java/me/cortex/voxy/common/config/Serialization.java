@@ -166,9 +166,8 @@ public class Serialization {
     }
 
     private static List<String> collectAllClasses(String pack) {
-        try {
-            InputStream stream = Serialization.class.getClassLoader()
-                    .getResourceAsStream(pack.replaceAll("[.]", "/"));
+        try (InputStream stream = Serialization.class.getClassLoader()
+                    .getResourceAsStream(pack.replaceAll("[.]", "/"))) {//1.48.0 (M16): closed (null is allowed here)
             if (stream == null) {
                 return List.of();
             }
@@ -191,8 +190,8 @@ public class Serialization {
         if (!Files.exists(base.resolve(pack.replaceAll("[.]", "/")))) {
             return List.of();
         }
-        try {
-            return Files.list(base.resolve(pack.replaceAll("[.]", "/"))).flatMap(inner -> {
+        try (var files = Files.list(base.resolve(pack.replaceAll("[.]", "/")))) {//an open directory handle until closed
+            return files.flatMap(inner -> {
                 if (inner.getFileName().toString().endsWith(".class")) {
                     return Stream.of(pack + "." + inner.getFileName().toString().replace(".class", ""));
                 } else if (Files.isDirectory(inner)) {
