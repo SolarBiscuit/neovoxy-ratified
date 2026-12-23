@@ -28,6 +28,8 @@ public final class EnvironmentalWaterCompat {
     /** Texture unit of the vanilla block atlas in the LOD translucent pass (quads.frag {@code vanillaBlockAtlas}). */
     public static final int ATLAS_UNIT = 6;
 
+    private static volatile BlockPos lastSamplePos = new BlockPos(0, 62, 0);//immutable, sea level hardly ever changes
+
     private EnvironmentalWaterCompat() {
     }
 
@@ -96,6 +98,8 @@ public final class EnvironmentalWaterCompat {
         if (level != null) {
             y = Math.max(level.getMinBuildHeight(), Math.min(level.getMaxBuildHeight() - 1, level.getSeaLevel() - 1));
         }
-        return new BlockPos(0, y, 0);
+        var pos = lastSamplePos;
+        if (pos.getY() != y) lastSamplePos = pos = new BlockPos(0, y, 0);
+        return pos;
     }
 }

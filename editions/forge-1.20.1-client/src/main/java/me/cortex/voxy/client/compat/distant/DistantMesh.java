@@ -104,6 +104,8 @@ public final class DistantMesh {
         private ByteBuffer data = MemoryUtil.memAlloc(4096);
         private int vertices;
         private final RandomSource random = RandomSource.create(42);
+        private final Vector3f normal = new Vector3f();
+        private final Vector4f point = new Vector4f();
 
         public void vertex(float x, float y, float z, float u, float v, int rgb, int face) {
             this.vertex(x, y, z, u, v, rgb, 255, 8, 248, face);
@@ -169,7 +171,7 @@ public final class DistantMesh {
                              float ox, float oy, float oz, int blockLight, int skyLight) {
             Direction face = quad.getDirection();
             if (transform != null) {
-                Vector3f normal = transform.transformDirection(new Vector3f(
+                Vector3f normal = transform.transformDirection(this.normal.set(
                         face.getStepX(), face.getStepY(), face.getStepZ()));
                 float ax = Math.abs(normal.x), ay = Math.abs(normal.y), az = Math.abs(normal.z);
                 face = ay >= ax && ay >= az ? (normal.y >= 0 ? Direction.UP : Direction.DOWN)
@@ -191,7 +193,7 @@ public final class DistantMesh {
             color = r << 16 | g << 8 | b;
             int[] vertices = quad.getVertices();
             int stride = vertices.length / 4;
-            Vector4f point = new Vector4f();
+            Vector4f point = this.point;
             for (int vertex = 0; vertex < 4; vertex++) {
                 int base = vertex * stride;
                 float x = Float.intBitsToFloat(vertices[base]);

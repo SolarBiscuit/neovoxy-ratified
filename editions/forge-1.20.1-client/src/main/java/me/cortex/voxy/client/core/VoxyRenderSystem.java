@@ -911,13 +911,22 @@ public class VoxyRenderSystem {
         return this.viewportSelector.getViewport();
     }
 
-    //Last framebuffer size lookup (4 glGets): a resize changes the viewport too, so the key includes it
-    private int sizeCacheFb = -1, sizeCacheVpW = -1, sizeCacheVpH = -1;
+    //Last framebuffer size lookup (4 glGets): a resize changes the viewport too, so the key includes it. 1.48.0 (L7): asked
+    // again every 64 frames, a framebuffer made after another was deleted can get its id
+    private int sizeCacheFb = -1, sizeCacheVpW = -1, sizeCacheVpH = -1, sizeCacheAge;
     private int[] sizeCacheResult;
+    private final int[] mainTargetSize = new int[2];
 
     private int[] cachedColorAttachmentSize(int framebuffer, int viewportWidth, int viewportHeight) {
-        if (framebuffer != this.sizeCacheFb || viewportWidth != this.sizeCacheVpW || viewportHeight != this.sizeCacheVpH) {
+        var main = Minecraft.getInstance().getMainRenderTarget();
+        if (main != null && framebuffer == main.frameBufferId) {//vanilla knows its size
+            this.mainTargetSize[0] = main.width;
+            this.mainTargetSize[1] = main.height;
+            return this.mainTargetSize;
+        }
+        if (++this.sizeCacheAge >= 64 || framebuffer != this.sizeCacheFb || viewportWidth != this.sizeCacheVpW || viewportHeight != this.sizeCacheVpH) {
             this.sizeCacheResult = colorAttachmentSize(framebuffer);
+            this.sizeCacheAge = 0;
             this.sizeCacheFb = framebuffer;
             this.sizeCacheVpW = viewportWidth;
             this.sizeCacheVpH = viewportHeight;

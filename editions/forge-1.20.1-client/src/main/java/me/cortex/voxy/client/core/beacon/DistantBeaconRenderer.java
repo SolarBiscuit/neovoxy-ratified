@@ -78,8 +78,12 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
     }
 
     private static int rgb(float[] color) {
-        return ((int) (color[0] * 255.0f) << 16)
-                | ((int) (color[1] * 255.0f) << 8) | (int) (color[2] * 255.0f);
+        return channel(color[0]) << 16 | channel(color[1]) << 8 | channel(color[2]);
+    }
+
+    //1.48.0 (L7): clamped, a colour above 1 from another mod's glass spilled into the next channel
+    private static int channel(float value) {
+        return Math.max(0, Math.min(255, (int) (value * 255.0f)));
     }
 
     @SubscribeEvent
@@ -113,6 +117,7 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
     }
 
     private final List<Beam> visible = new ArrayList<>();
+    private final Matrix4f transform = new Matrix4f();
 
     @Override
     public boolean prepare(Viewport<?> viewport) {
@@ -140,7 +145,7 @@ public final class DistantBeaconRenderer implements LodPipelineHooks.Renderer {
     @Override
     public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
         if (this.visible.isEmpty()) return;
-        Matrix4f transform = new Matrix4f();
+        Matrix4f transform = this.transform;
         pipeline.setupAndBindOpaque(viewport);
         DistantBeamShader.get().bind();
         DistantBeamShader.bindTextures(BeaconRenderer.BEAM_LOCATION);

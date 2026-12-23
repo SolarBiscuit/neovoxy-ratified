@@ -164,7 +164,18 @@ public final class BathymetryRampManager {
             UploadStream.INSTANCE.commit();
         }
         if (ptrs != null) {
-            this.uploadSectionPtrs(ptrBase, ptrs);
+            boolean uploaded = false;
+            try {
+                this.uploadSectionPtrs(ptrBase, ptrs);
+                uploaded = true;
+            } finally {
+                if (!uploaded) {//1.48.0 (L7): a failed upload lost the range, those sections kept stale pointers for good
+                    synchronized (this.cpuLock) {
+                        this.markDirty(ptrBase);
+                        this.markDirty(ptrBase + ptrs.length - 1);
+                    }
+                }
+            }
         }
     }
 

@@ -93,14 +93,13 @@ public class Capabilities {
         this.ssboMaxSize = glGetInteger64(GL_MAX_SHADER_STORAGE_BLOCK_SIZE);
         this.ssboBindingAlignment = glGetInteger(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT);
 
-        this.isMesa = glGetString(GL_VERSION).toLowerCase(Locale.ROOT).contains("mesa");
-        var vendor = glGetString(GL_VENDOR).toLowerCase(Locale.ROOT);
+        this.isMesa = lowerCase(glGetString(GL_VERSION)).contains("mesa");//1.48.0 (L7): null after a GL error
+        var vendor = lowerCase(glGetString(GL_VENDOR));
         this.isIntel = vendor.contains("intel");
         this.isNvidia = vendor.contains("nvidia");
         this.isAmd = vendor.contains("amd")||vendor.contains("radeon");
         this.isAmdVendor = this.isAmd || vendor.contains("ati technologies");
-        String renderer = glGetString(org.lwjgl.opengl.GL11C.GL_RENDERER);
-        this.rendererName = renderer == null ? "" : renderer.toLowerCase(Locale.ROOT);
+        this.rendererName = lowerCase(glGetString(org.lwjgl.opengl.GL11C.GL_RENDERER));
 
         if (this.queryGpuMemoryAti) {
             this.totalDedicatedMemory = this.getFreeDedicatedGpuMemory();//Early in startup, so close to the card's total
@@ -126,6 +125,10 @@ public class Capabilities {
         } else {
             this.hasBrokenDepthSampler = false;
         }
+    }
+
+    private static String lowerCase(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT);
     }
 
     public static void init() {
@@ -193,6 +196,9 @@ public class Capabilities {
                 glFinish();
 
                 long ptr = nglMapNamedBuffer(buffer, GL_READ_ONLY);
+                if (ptr == 0) {
+                    throw new IllegalStateException("Could not read back the depth sampler test");
+                }
                 float gottenValue = MemoryUtil.memGetFloat(ptr);
                 glUnmapNamedBuffer(buffer);
 

@@ -21,6 +21,8 @@ public final class LodBoundaryFade {
     private static boolean cachedSubmerged;
     private static boolean cachedDetachedCamera;
     private static boolean cachedShaders;
+    private static net.minecraft.world.phys.Vec3 fluidCheckedAt;
+    private static boolean submergedNow;
     private static Distances cachedDistances = DISABLED;
 
     private LodBoundaryFade() {}
@@ -42,9 +44,16 @@ public final class LodBoundaryFade {
         Minecraft minecraft = Minecraft.getInstance();
         int renderDistance = minecraft.options.getEffectiveRenderDistance();
         var camera = minecraft.gameRenderer.getMainCamera();
-        boolean submerged = camera.getFluidInCamera() != FogType.NONE;
+        //1.48.0 (L7): asked once per camera setup, which makes a new position object each frame. The fluid check walks the
+        // near plane and was, with about ten calls a frame, more than half of all garbage NeoVoxy made
+        var position = camera.getPosition();
+        if (position != fluidCheckedAt) {
+            submergedNow = camera.getFluidInCamera() != FogType.NONE;
+            fluidCheckedAt = position;
+        }
+        boolean submerged = submergedNow;
         boolean detachedCamera = minecraft.player != null
-                && camera.getPosition().distanceToSqr(minecraft.player.position()) > 64.0;
+                && position.distanceToSqr(minecraft.player.position()) > 64.0;
         boolean shaders = IrisUtil.irisShaderPackEnabled();
 
         if (renderDistance == cachedRenderDistance
