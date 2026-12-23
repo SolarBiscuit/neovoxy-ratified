@@ -52,51 +52,12 @@ import static org.lwjgl.opengl.GL11.glGetIntegerv;
 import static org.lwjgl.opengl.GL11.glViewport;
 import static org.lwjgl.opengl.GL11C.*;
 import static org.lwjgl.opengl.GL20C.glUseProgram;
-import static org.lwjgl.opengl.GL30.glGetIntegeri;
 import static org.lwjgl.opengl.GL30C.*;
 import static org.lwjgl.opengl.GL33.glBindSampler;
-import static org.lwjgl.opengl.ARBIndirectParameters.GL_PARAMETER_BUFFER_ARB;
-import static org.lwjgl.opengl.ARBIndirectParameters.GL_PARAMETER_BUFFER_BINDING_ARB;
-import static org.lwjgl.opengl.GL31C.GL_UNIFORM_BUFFER;
-import static org.lwjgl.opengl.GL31C.GL_UNIFORM_BUFFER_BINDING;
-import static org.lwjgl.opengl.GL31C.GL_UNIFORM_BUFFER_SIZE;
-import static org.lwjgl.opengl.GL31C.GL_UNIFORM_BUFFER_START;
-import static org.lwjgl.opengl.GL32C.glGetInteger64i;
-import static org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER;
-import static org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER_BINDING;
-import static org.lwjgl.opengl.GL43.GL_SHADER_STORAGE_BUFFER;
-import static org.lwjgl.opengl.GL43C.GL_DISPATCH_INDIRECT_BUFFER;
-import static org.lwjgl.opengl.GL43C.GL_DISPATCH_INDIRECT_BUFFER_BINDING;
-import static org.lwjgl.opengl.GL43C.GL_SHADER_STORAGE_BUFFER_BINDING;
-import static org.lwjgl.opengl.GL43C.GL_SHADER_STORAGE_BUFFER_SIZE;
-import static org.lwjgl.opengl.GL43C.GL_SHADER_STORAGE_BUFFER_START;
 import static org.lwjgl.opengl.GL45.glGetNamedFramebufferAttachmentParameteri;
 import static org.lwjgl.opengl.GL45.glGetTextureLevelParameteri;
 
 public class VoxyRenderSystem {
-    private static final int SAVED_SSBO_BINDINGS = 16;
-    private static final int[] SAVED_UBO_BINDINGS = {0, 1, 7};
-
-    //One indexed buffer binding (SSBO/UBO), restored as a range when it was bound as one
-    private record IndexedBinding(int target, int index, int buffer, long start, long size) {
-        static IndexedBinding save(int target, int bindingQuery, int startQuery, int sizeQuery, int index) {
-            int buffer = glGetIntegeri(bindingQuery, index);
-            if (buffer == 0) {//Range queries only matter for a bound buffer (each glGet is a sync on threaded drivers)
-                return new IndexedBinding(target, index, 0, 0, 0);
-            }
-            return new IndexedBinding(target, index, buffer,
-                    glGetInteger64i(startQuery, index), glGetInteger64i(sizeQuery, index));
-        }
-
-        void restore() {
-            if (this.buffer != 0 && this.size > 0) {
-                glBindBufferRange(this.target, this.index, this.buffer, this.start, this.size);
-            } else {
-                glBindBufferBase(this.target, this.index, this.buffer);
-            }
-        }
-    }
-
     private static final long[] MODEL_BAKE_BUDGET_LOW_FPS = {75_000L, 150_000L, 250_000L, 450_000L, 900_000L};
     private static final long[] MODEL_BAKE_BUDGET_BUSY = {150_000L, 300_000L, 500_000L, 750_000L, 1_200_000L};
     private static final long[] MODEL_BAKE_BUDGET_IDLE = {300_000L, 550_000L, 900_000L, 1_350_000L, 2_000_000L};
@@ -133,6 +94,7 @@ public class VoxyRenderSystem {
     private final float[] capturedFogColor = new float[4];
     private final int[] setupDims = new int[4];
     private final int[] renderDims = new int[4];
+    private final me.cortex.voxy.client.core.util.BufferBindings bufferBindings = new me.cortex.voxy.client.core.util.BufferBindings();
 
     public void setCapturedFog(float fogStart, float fogEnd, float[] fogColor, boolean required) {
         this.setCapturedFog(fogStart, fogEnd, fogColor, required, false);
@@ -229,10 +191,7 @@ public class VoxyRenderSystem {
         }
 
         //Fking HATE EVERYTHING AAAAAAAAAAAAAAAA
-        int[] oldBufferBindings = new int[10];
-        for (int i = 0; i < oldBufferBindings.length; i++) {
-            oldBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
-        }
+        this.bufferBindings.saveAll();
 
         //Everything is built into locals as well so a failure part way through can tear down exactly what was created,
         // MixinLevelRenderer retries creation (e.g. with shaders disabled) so anything leaked here would be leaked twice
@@ -330,9 +289,7 @@ public class VoxyRenderSystem {
             throw e;
         }
 
-        for (int i = 0; i < oldBufferBindings.length; i++) {
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, oldBufferBindings[i]);
-        }
+        this.bufferBindings.restore();
 
         unbindTextureUnits();
     }
@@ -538,7 +495,7 @@ public class VoxyRenderSystem {
         // pack track whatever the pass did (#29). On plain Oculus this is false and the pass's own restore is all there is
         boolean glScope = IrisUtil.openGlScope();
         try {
-            this.renderOpaqueNow(viewport);
+            this.renderOpaqueNow(viewport, glScope);
         } catch (Throwable t) {
             this.disableAfterFailure("rendering LODs", t);
         } finally {
@@ -589,7 +546,7 @@ public class VoxyRenderSystem {
         this.renderOpaqueNowContained(viewport);
     }
 
-    private void renderOpaqueNow(Viewport<?> viewport) {
+    private void renderOpaqueNow(Viewport<?> viewport, boolean glScope) {
         BathymetryCompat.clientTick();
 
         TimingStatistics.resetSamplers();
@@ -598,23 +555,7 @@ public class VoxyRenderSystem {
         GPUTiming.INSTANCE.marker("pre");//Start marker (state save)
         TimingStatistics.main.start();
 
-        //TODO: optimize
-        //Everything Voxy's pass rebinds is restored exactly (range included): SSBO 0-9 (own passes), 10+ (Iris pack SSBO
-        // set) and 13-15 (bathymetry, translucent sort), UBO 0/1/7 and the indirect/parameter buffers. Leaving Voxy's
-        // buffers there let a shader pack or AMDium run its next pass against them
-        IndexedBinding[] oldBufferBindings = new IndexedBinding[SAVED_SSBO_BINDINGS + SAVED_UBO_BINDINGS.length];
-        for (int i = 0; i < SAVED_SSBO_BINDINGS; i++) {
-            oldBufferBindings[i] = IndexedBinding.save(GL_SHADER_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER_BINDING,
-                    GL_SHADER_STORAGE_BUFFER_START, GL_SHADER_STORAGE_BUFFER_SIZE, i);
-        }
-        for (int i = 0; i < SAVED_UBO_BINDINGS.length; i++) {
-            oldBufferBindings[SAVED_SSBO_BINDINGS + i] = IndexedBinding.save(GL_UNIFORM_BUFFER, GL_UNIFORM_BUFFER_BINDING,
-                    GL_UNIFORM_BUFFER_START, GL_UNIFORM_BUFFER_SIZE, SAVED_UBO_BINDINGS[i]);
-        }
-        int oldDrawIndirect = glGetInteger(GL_DRAW_INDIRECT_BUFFER_BINDING);
-        int oldDispatchIndirect = glGetInteger(GL_DISPATCH_INDIRECT_BUFFER_BINDING);
-        int oldParameterBuffer = glGetInteger(GL_PARAMETER_BUFFER_BINDING_ARB);
-
+        this.bufferBindings.save(IrisUtil.irisShaderPackEnabled(), glScope);
 
         int oldFB = GL11.glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         int boundFB = oldFB;
@@ -736,12 +677,7 @@ public class VoxyRenderSystem {
 
             IrisUtil.clearIrisSamplers();//Thanks iris (sigh)
 
-            for (var binding : oldBufferBindings) {
-                binding.restore();
-            }
-            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, oldDrawIndirect);
-            glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, oldDispatchIndirect);
-            glBindBuffer(GL_PARAMETER_BUFFER_ARB, oldParameterBuffer);
+            this.bufferBindings.restore();
         }
 
             //((SodiumShader) Iris.getPipelineManager().getPipelineNullable().getSodiumPrograms().getProgram(DefaultTerrainRenderPasses.CUTOUT).getInterface()).setupState(DefaultTerrainRenderPasses.CUTOUT, fogParameters);
