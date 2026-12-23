@@ -438,89 +438,51 @@ public class WorldImporter implements IDataImporter {
 
     private void importRegion(MemoryBuffer regionFile, int x, int z) {
         //Find and load all saved chunks
-        if (regionFile.size < 8192) {//File not big enough
-            Logger.warn("Header of region file invalid");
-            return;
-        }
-        for (int idx = 0; idx < 1024; idx++) {
-            int sectorMeta = Integer.reverseBytes(MemoryUtil.memGetInt(regionFile.address+idx*4));//Assumes little endian
-            if (sectorMeta == 0) {
-                //Empty chunk
-                continue;
-            }
-            int sectorStart = sectorMeta>>>8;
-            int sectorCount = sectorMeta&((1<<8)-1);
-
-            if (sectorCount == 0) {
-                continue;
+        RegionFileParser.forEachChunk(regionFile.asByteBuffer(), new RegionFileParser.Visitor() {
+            @Override
+            public void rejected(String reason) {
+                Logger.warn(reason);
             }
 
-            //TODO: create memory copy for each section
-            if ((sectorStart + (long)sectorCount) * 4096L > regionFile.size) {
-                Logger.warn("Cannot access chunk sector as it goes out of bounds. start bytes: " + (sectorStart*4096) + " sector count: " + sectorCount + " fileSize: " + regionFile.size);
-                continue;
-            }
-
-            {
-                long base = regionFile.address + sectorStart * 4096L;
-                int chunkLen = sectorCount * 4096;
-                int m = Integer.reverseBytes(MemoryUtil.memGetInt(base));
-                byte b = MemoryUtil.memGetByte(base + 4L);
-                if (m == 0) {
-                    Logger.error("Chunk is allocated, but stream is missing");
-                } else {
-                    int n = m - 1;
-                    if (sectorStart*4096L + 5L + n > regionFile.size) {
-                        Logger.warn("Chunk stream to small");
-                    } else if ((b & 128) != 0) {
-                        if (n != 0) {
-                            Logger.error("Chunk has both internal and external streams");
-                        }
-                        Logger.error("Chunk has external stream which is not supported");
-                    } else if (n > chunkLen-5) {
-                        Logger.error("Chunk stream is truncated: expected "+n+" but read " + (chunkLen-5));
-                    } else if (n < 0) {
-                        Logger.error("Declared size of chunk is negative");
-                    } else {
-                        var data = new MemoryBuffer(n).cpyFrom(base + 5);
-                        this.jobQueue.add(()-> {
-                            if (!this.isRunning) {
-                                data.free();
-                                return;
-                            }
-                            //Every path must account for the chunk, otherwise the worker waits forever for
-                            // chunksProcessed to reach totalChunks
-                            boolean processed = false;
-                            try {
-                                try (var decompressedData = this.decompress(b, data)) {
-                                    if (decompressedData == null) {
-                                        Logger.error("Error decompressing chunk data");
-                                    } else {
-                                        //1.47.4: a byte budget (NbtIo.read(DataInput) has none); 64 MiB leaves room for
-                                        // modded chunks with large block entity data
-                                        var nbt = NbtIo.read(decompressedData, new net.minecraft.nbt.NbtAccounter(64L << 20));
-                                        processed = this.importChunkNBT(nbt, x, z);
-                                    }
-                                }
-                            } catch (Exception e) {
-                                Logger.error("Failed to read chunk in region (" + x + ", " + z + "), skipping", e);
-                            } finally {
-                                data.free();
-                                if (processed) {
-                                    this.updateCallback.onUpdate(this.chunksProcessed.incrementAndGet(), this.estimatedTotalChunks.get());
-                                } else {
-                                    //Not a real/importable chunk or failed to read, remove it from the total
-                                    this.totalChunks.decrementAndGet();
-                                }
-                            }
-                        });
-                        this.totalChunks.incrementAndGet();
-                        this.estimatedTotalChunks.incrementAndGet();
-                        this.service.execute();
+            @Override
+            public void chunk(byte version, int offset, int length) {
+                var data = new MemoryBuffer(length).cpyFrom(regionFile.address + offset);
+                WorldImporter.this.jobQueue.add(()-> {
+                    if (!WorldImporter.this.isRunning) {
+                        data.free();
+                        return;
                     }
-                }
+                    //Every path must account for the chunk, otherwise the worker waits forever for
+                    // chunksProcessed to reach totalChunks
+                    boolean processed = false;
+                    try {
+                        try (var decompressedData = WorldImporter.this.decompress(version, data)) {
+                            if (decompressedData == null) {
+                                Logger.error("Error decompressing chunk data");
+                            } else {
+                                //1.47.4: a byte budget (NbtIo.read(DataInput) has none); 64 MiB leaves room for
+                                // modded chunks with large block entity data
+                                var nbt = NbtIo.read(decompressedData, new net.minecraft.nbt.NbtAccounter(64L << 20));
+                                processed = WorldImporter.this.importChunkNBT(nbt, x, z);
+                            }
+                        }
+                    } catch (Exception e) {
+                        Logger.error("Failed to read chunk in region (" + x + ", " + z + "), skipping", e);
+                    } finally {
+                        data.free();
+                        if (processed) {
+                            WorldImporter.this.updateCallback.onUpdate(WorldImporter.this.chunksProcessed.incrementAndGet(), WorldImporter.this.estimatedTotalChunks.get());
+                        } else {
+                            //Not a real/importable chunk or failed to read, remove it from the total
+                            WorldImporter.this.totalChunks.decrementAndGet();
+                        }
+                    }
+                });
+                WorldImporter.this.totalChunks.incrementAndGet();
+                WorldImporter.this.estimatedTotalChunks.incrementAndGet();
+                WorldImporter.this.service.execute();
             }
-        }
+        });
     }
 
     private static InputStream createInputStream(MemoryBuffer data) {

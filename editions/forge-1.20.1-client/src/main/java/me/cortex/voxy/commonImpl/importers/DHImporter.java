@@ -34,10 +34,7 @@ import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.Channels;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -241,22 +238,15 @@ public class DHImporter implements IDataImporter {
 
     //TODO: add global mapping cache (with thread local secondary cache)
     private long[] readMappings(InputStream in, WorkCTX ctx) throws IOException {
-        final String BLOCK_STATE_SEPARATOR_STRING = "_DH-BSW_";
-        final String STATE_STRING_SEPARATOR = "_STATE_";
         var stream = new DataInputStream(in);
-        int entries = stream.readInt();
-        if (entries < 0 || entries > (1 << 20))//1.47.6: a corrupt count allocated up to 16 GB
-            throw new IllegalStateException("Bad DH mapping entry count " + entries);
+        int entries = DhDataParser.readMappingCount(stream);
         long[] out = new long[entries];
         for (int i = 0; i < entries; i++) {
             int biomeId;
             int blockId;
-            String encEntry = stream.readUTF();
-            int idx = encEntry.indexOf(BLOCK_STATE_SEPARATOR_STRING);
-            if (idx == -1)
-                throw new IllegalStateException();
+            var entry = DhDataParser.splitMapping(stream.readUTF());
             {
-                var biomeRes = ResourceLocation.tryParse(encEntry.substring(0, idx));
+                var biomeRes = ResourceLocation.tryParse(entry.biome());
                 var biome = this.biomeRegistry.
                 //? if 1.20.1 {
                 getOptional(biomeRes).orElse(this.defaultBiome.value());
@@ -268,16 +258,11 @@ public class DHImporter implements IDataImporter {
 
             }
             {
-                int b = idx + BLOCK_STATE_SEPARATOR_STRING.length();
-                if (encEntry.substring(b).equals("AIR")) {
+                if (entry.block() == null) {
                     blockId = 0;
                 } else {
-                    var sIdx = encEntry.indexOf(STATE_STRING_SEPARATOR, b);
-                    String bStateStr = null;
-                    if (sIdx != -1) {
-                        bStateStr = encEntry.substring(sIdx + STATE_STRING_SEPARATOR.length());
-                    }
-                    var bId = ResourceLocation.tryParse(encEntry.substring(b, sIdx != -1 ? sIdx : encEntry.length()));
+                    String bStateStr = entry.state();
+                    var bId = ResourceLocation.tryParse(entry.block());
                     var maybeBlock = this.blockRegistry.getOptional(bId);
                     Block block = Blocks.AIR;
                     if (maybeBlock.isPresent()) {
@@ -294,7 +279,7 @@ public class DHImporter implements IDataImporter {
                             }
                         }
                         if (!found) {
-                            Logger.warn("Could not find block state with data", encEntry.substring(b));
+                            Logger.warn("Could not find block state with data", entry.block(), bStateStr);
                         }
                     }
                     if (block  == Blocks.AIR) {
@@ -309,25 +294,7 @@ public class DHImporter implements IDataImporter {
         return out;
     }
 
-    private static int getId(long dp) {
-        return (int)(dp&Integer.MAX_VALUE);
-    }
-
-    private static int getHeight(long dp) {
-        return (int)((dp>>>32)&((1<<12)-1));
-    }
-
-    private static int getMinHeight(long dp) {
-        return (int)((dp>>>(32+12))&((1<<12)-1));
-    }
-
-    private static int getSkyLight(long dp) {
-        return (int)((dp>>>(32+12+12))&0xF);
-    }
-
-    private static int getBlockLight(long dp) {
-        return (int)((dp>>>(32+12+12+4))&0xF);
-    }
+    private static final int MAX_DECOMPRESSED_BYTES = 1 << 28;
 
     private static InputStream createDecompressedStream(int decompressor, InputStream in, WorkCTX ctx) throws IOException {
         if (decompressor == 3) {
@@ -358,7 +325,7 @@ public class DHImporter implements IDataImporter {
             }
             ctx.zstdScratch.limit(ctx.zstdScratch.position()).rewind();
             long contentSize = Zstd.ZSTD_getFrameContentSize(ctx.zstdScratch);
-            if (contentSize > Integer.MAX_VALUE / 2) {
+            if (contentSize > MAX_DECOMPRESSED_BYTES) {//1.47.8: was 1 GiB, which a corrupt header could make every worker allocate
                 throw new IllegalStateException("ZSTD frame too large: " + contentSize);
             }
             //Unknown (-1) or error (-2) content size: start from a guess and grow on dstSize_tooSmall
@@ -366,13 +333,15 @@ public class DHImporter implements IDataImporter {
             long size;
             while (true) {
                 if (ctx.zstdScratch2.capacity() < target) {
+                    //1.47.8: allocated first; when it failed after the free, WorkCTX.free() freed the old buffer again
+                    var bigger = MemoryUtil.memAlloc(target);
                     MemoryUtil.memFree(ctx.zstdScratch2);
-                    ctx.zstdScratch2 = MemoryUtil.memAlloc(target);
+                    ctx.zstdScratch2 = bigger;
                 }
                 ctx.zstdScratch2.clear();
                 //LWJGL order is (dctx, dst, src): decompress the read blob (zstdScratch) into zstdScratch2
                 size = Zstd.ZSTD_decompressDCtx(ctx.zstdDCtx, ctx.zstdScratch2, ctx.zstdScratch);
-                if (!Zstd.ZSTD_isError(size) || contentSize >= 0 || target >= (1 << 28)) {
+                if (!Zstd.ZSTD_isError(size) || contentSize >= 0 || target >= MAX_DECOMPRESSED_BYTES) {
                     break;
                 }
                 target *= 2;
@@ -395,39 +364,7 @@ public class DHImporter implements IDataImporter {
         VoxelizedSection section = ctx.section;
         byte[] col = ctx.colScratch;
         for (int x = 0; x < 64; x++) {
-            for (int z = 0; z < 64; z++) {
-                int bPos = me.cortex.voxy.common.util.BitMath.expand(x&0xF, 0b00_00_0000_0000_1111) |
-                           me.cortex.voxy.common.util.BitMath.expand(z, 0b00_11_0000_1111_0000);
-                short cl = stream.readShort();
-                if (cl < 0 || cl * 8 > col.length) {//1.47.6: a column has at most a run per block of height; more overran col
-                    throw new IllegalStateException("Bad DH column length " + cl);
-                }
-                stream.readFully(col, 0, cl*8);//a short read left stale entries
-                for (int j = 0; j < cl; j++) {
-                    long entry = (long) LONG.get(col, j*8);
-                    long mEntry = Mapper.withLight(mapping[getId(entry)], (getBlockLight(entry) << 4) | getSkyLight(entry));
-                    int startY = getMinHeight(entry);
-                    int tall = getHeight(entry);
-                    int maxY = this.worldHeightSections*16;
-                    //DH data from a taller world: skip runs outside this world (they wrapped the masked loop and
-                    // indexed past the storage array)
-                    if (startY < 0 || startY >= maxY) continue;
-                    int endY = Math.min(startY+tall, maxY);
-                    if (endY <= startY) continue;
-                    //if (endY < startY+tall && ((this.worldHeightSections*16)+1 != startY+tall)) {
-                    //    int a = 0;
-                    //}
-                    //Insert all entries into data cache
-                    startY = me.cortex.voxy.common.util.BitMath.expand(startY, 0b11111111_00_1111_0000_0000);
-                    endY = me.cortex.voxy.common.util.BitMath.expand(endY, 0b11111111_00_1111_0000_0000);
-                    final int Msk = 0b11111111_00_1111_0000_0000;
-                    final int iMsk1 = (~Msk)+1;
-                    for (int y = startY; y != endY; y = (y+iMsk1)&Msk) {
-                        storage[y+bPos] = mEntry;
-                        //touched[(idx >>> 12)>>6] |= 1L<<(idx&0x3f);
-                    }
-                }
-            }
+            DhDataParser.readRow(stream, col, storage, mapping, x, this.worldHeightSections*16);
 
             if ((x+1)%16==0) {
                 for (int sz = 0; sz < 4; sz++) {
@@ -519,13 +456,8 @@ public class DHImporter implements IDataImporter {
         return this.engine;
     }
 
-    private static VarHandle create(Class<?> viewArrayClass) {
-        return MethodHandles.byteArrayViewVarHandle(viewArrayClass, ByteOrder.BIG_ENDIAN);
-    }
-
     public static final boolean HasRequiredLibraries;
 
-    private static final VarHandle LONG = create(long[].class);
     static {
         boolean hasJDBC = false;
         try {

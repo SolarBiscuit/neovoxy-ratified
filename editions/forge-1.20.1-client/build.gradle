@@ -186,6 +186,7 @@ tasks.register('verifyCulling', JavaExec) {
     verifyStd140Layout    : ['me.cortex.voxy.client.iris.Std140LayoutVerification', 'Verifies pack uniform block offsets against std140'],
     verifyServerFolderName: ['me.cortex.voxy.client.ServerFolderNameVerification', 'Verifies server LOD folder names are unchanged or sanitised'],
     // 1.47.8
+    verifyImporterFuzz    : ['me.cortex.voxy.commonImpl.importers.ImporterFuzzVerification', 'Verifies the region and Distant Horizons parsers against a reference and corrupt input'],
     verifyWeakMap         : ['me.cortex.voxy.common.thread.WeakMapVerification', 'Verifies the per-thread context map releases every value exactly once'],
 ].each { name, spec ->
     tasks.register(name, JavaExec) {
@@ -201,7 +202,7 @@ tasks.named('check') {
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),
-            tasks.named('verifyWeakMap')
+            tasks.named('verifyImporterFuzz'), tasks.named('verifyWeakMap')
 }
 
 tasks.withType(JavaCompile).configureEach {
