@@ -12,28 +12,40 @@ public abstract class TrackedObject {
     public static final boolean TRACK_OBJECT_ALLOCATIONS = VoxyCommon.isVerificationFlagOn("ensureTrackedObjectsAreFreed", true);
     public static final boolean TRACK_OBJECT_ALLOCATION_STACKS = VoxyCommon.isVerificationFlagOn("trackObjectAllocationStacks");
 
-    private final Ref ref;
+    //1.48.0 (M28): two plain fields. Every object had a record, a boolean[1] and (when tracked) a capturing lambda, also
+    // with tracking off, and a MemoryBuffer is made for every section load, save and compression
+    private boolean freed;
+    private final Leak leak;
+    private final Cleaner.Cleanable cleanable;
+
     protected TrackedObject() {
         this(true);
     }
 
     protected TrackedObject(boolean shouldTrack) {
-        this.ref = register(shouldTrack, this);
+        this(null, shouldTrack);
     }
 
+    /** @param forObj the object whose collection is watched; null = this one */
     protected TrackedObject(Object forObj, boolean shouldTrack) {
-        this.ref = register(shouldTrack, forObj);
+        if (TRACK_OBJECT_ALLOCATIONS && shouldTrack) {
+            Object watched = forObj == null ? this : forObj;
+            this.leak = new Leak(watched.getClass().getName(), TRACK_OBJECT_ALLOCATION_STACKS ? new Throwable() : null);
+            this.cleanable = CLEANER.register(watched, this.leak);
+        } else {
+            this.leak = null;
+            this.cleanable = null;
+        }
     }
 
     protected void free0() {
         if (this.isFreed()) {
             throw new IllegalStateException("Object " + this + " was double freed.");
         }
-        this.ref.freedRef[0] = true;
-        if (TRACK_OBJECT_ALLOCATIONS) {
-            if (this.ref.cleanable != null) {
-                this.ref.cleanable.clean();
-            }
+        this.freed = true;
+        if (this.leak != null) {
+            this.leak.freed = true;
+            this.cleanable.clean();
         }
     }
 
@@ -46,30 +58,27 @@ public abstract class TrackedObject {
     }
 
     public boolean isFreed() {
-        return this.ref.freedRef[0];
+        return this.freed;
     }
 
-    public record Ref(Cleaner.Cleanable cleanable, boolean[] freedRef) {}
+    /** Runs when the watched object was collected (or freed); must not reference it. */
+    private static final class Leak implements Runnable {
+        private final String type;
+        private final Throwable allocation;
+        private volatile boolean freed;
 
-    public static Ref register(boolean track, Object obj) {
-        boolean[] freed = new boolean[1];
-        Cleaner.Cleanable cleanable = null;
-        if (TRACK_OBJECT_ALLOCATIONS && track) {
-            String clazz = obj.getClass().getName();
-            Throwable trace;
-            if (TRACK_OBJECT_ALLOCATION_STACKS) {
-                trace = new Throwable();
-                trace.fillInStackTrace();
-            } else {
-                trace = null;
-            }
-            cleanable = CLEANER.register(obj, () -> {
-                if (!freed[0]) {
-                    Logger.error("Object named: " + clazz + " was not freed, location at:\n", trace==null?"Enable allocation stack tracing":trace);
-                }
-            });
+        private Leak(String type, Throwable allocation) {
+            this.type = type;
+            this.allocation = allocation;
         }
-        return new Ref(cleanable, freed);
+
+        @Override
+        public void run() {
+            if (!this.freed) {
+                Logger.error("Object named: " + this.type + " was not freed, location at:\n",
+                        this.allocation == null ? "Enable allocation stack tracing" : this.allocation);
+            }
+        }
     }
 
     public static final class TrackedObjectObject extends TrackedObject {

@@ -339,6 +339,7 @@ public abstract class VoxyInstance {
             Logger.error("Not all worlds shutdown", new IllegalStateException());
             this.activeWorlds.clear();
         }
+        me.cortex.voxy.common.world.WorldSection.clearArrayCache();
         Logger.info("Instance shutdown");
         } finally {
             this.activeWorldLock.unlockWrite(stamp);

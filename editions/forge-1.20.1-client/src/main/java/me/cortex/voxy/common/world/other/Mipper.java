@@ -19,8 +19,8 @@ public final class Mipper {
     }
 
     private static int metadata(Scratch scratch, Mapper mapper, int blockId) {
-        if (scratch.mapper != mapper) {
-            scratch.mapper = mapper;
+        if (scratch.mapperId != mapper.instanceId) {
+            scratch.mapperId = mapper.instanceId;
             Arrays.fill(scratch.metadata, (byte) -1);
         }
         if (blockId >= scratch.metadata.length) {
@@ -272,7 +272,7 @@ public final class Mipper {
         private final int[] uniqueMetadata = new int[8];
         private final int[] uniqueFluidScores = new int[8];
         private byte[] metadata = new byte[256];
-        private Mapper mapper;
+        private long mapperId = -1;//1.48.0 (M28): not the mapper, a worker's scratch kept the last world's block and biome tables
 
         private Scratch() {
             Arrays.fill(this.metadata, (byte) -1);

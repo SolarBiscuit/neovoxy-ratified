@@ -61,6 +61,10 @@ public class Mapper {
     private static final int BLOCK_STATE_TYPE = 1;
     private static final int BIOME_TYPE = 2;
 
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_INSTANCE_ID = new java.util.concurrent.atomic.AtomicLong();
+    /** Unique per mapper, for caches that must notice another world without holding on to this one. */
+    public final long instanceId = NEXT_INSTANCE_ID.getAndIncrement();
+
     private final IMappingStorage storage;
     public static final long UNKNOWN_MAPPING = -1;
     public static final long AIR = 0;
