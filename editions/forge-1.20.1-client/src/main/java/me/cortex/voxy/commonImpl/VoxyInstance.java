@@ -158,7 +158,7 @@ public abstract class VoxyInstance {
                 return world;
             }
         }
-        long stamp = this.activeWorldLock.writeLock();
+        long stamp = this.lockUnlessClosing(identifier);
         try {
             if (!this.isRunning) {
                 Logger.error("Tried getting world object on voxy instance but its not running");
@@ -181,6 +181,30 @@ public abstract class VoxyInstance {
         return world;
     }
 
+
+    //1.48.0 (M14): idle worlds whose storage is being closed, guarded by activeWorldLock. Closing waits for the disk, and
+    // under the write lock every world lookup waited with it, the render thread's included
+    private final java.util.Map<WorldIdentifier, java.util.concurrent.CountDownLatch> closingWorlds = new java.util.HashMap<>();
+
+    /** Takes the write lock; the same world still closing has to finish first (its database can only be open once). */
+    private long lockUnlessClosing(WorldIdentifier identifier) {
+        boolean interrupted = false;
+        try {
+            while (true) {
+                long stamp = this.activeWorldLock.writeLock();
+                var closing = this.closingWorlds.get(identifier);
+                if (closing == null) return stamp;
+                this.activeWorldLock.unlockWrite(stamp);
+                try {
+                    closing.await();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
 
     protected abstract SectionStorage createStorage(WorldIdentifier identifier);
 
@@ -227,6 +251,7 @@ public abstract class VoxyInstance {
 
         if (idleWorlds != null) {
             //Shutdown and clear all idle worlds
+            var retired = new java.util.HashMap<WorldIdentifier, WorldEngine>();
             long stamp = this.activeWorldLock.writeLock();
             try {
                 for (var id : idleWorlds) {
@@ -234,12 +259,28 @@ public abstract class VoxyInstance {
                     if (world == null) continue;//Race condition between unlock read and acquire write
                     //The idle check and free is atomic with respect to acquireRef (the lock free getNullable cache path can
                     // hand out the world without this lock), so a world is never freed while someone is taking a ref to it
-                    if (!world.tryFreeIfIdle()) continue;//No longer idle
+                    if (!world.tryRetireIfIdle()) continue;//No longer idle
                     this.activeWorlds.remove(id);
-                    Logger.info("Shut down idle world: " + id.getLongHash());
+                    this.closingWorlds.put(id, new java.util.concurrent.CountDownLatch(1));
+                    retired.put(id, world);
                 }
             } finally {
                 this.activeWorldLock.unlockWrite(stamp);
+            }
+            for (var entry : retired.entrySet()) {
+                try {
+                    entry.getValue().closeRetired();
+                    Logger.info("Shut down idle world: " + entry.getKey().getLongHash());
+                } catch (Throwable e) {
+                    Logger.error("Failed to close idle world " + entry.getKey().getLongHash(), e);
+                } finally {
+                    stamp = this.activeWorldLock.writeLock();
+                    try {
+                        this.closingWorlds.remove(entry.getKey()).countDown();
+                    } finally {
+                        this.activeWorldLock.unlockWrite(stamp);
+                    }
+                }
             }
         }
     }

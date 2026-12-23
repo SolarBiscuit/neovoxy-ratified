@@ -223,6 +223,16 @@ public final class WorldEngine {
     //Atomically (with respect to acquireRef) checks the world is idle and if so frees it
     // returns true if the world was freed, on false the world is left live and untouched
     public boolean tryFreeIfIdle() {
+        if (!this.tryRetireIfIdle()) return false;
+        this.closeRetired();
+        return true;
+    }
+
+    /**
+     * 1.48.0 (M14): the first half of {@link #tryFreeIfIdle}: after true the world is dead, but its storage is still open.
+     * The caller must call {@link #closeRetired} exactly once, which waits for the disk.
+     */
+    public boolean tryRetireIfIdle() {
         if (!this.isLive) throw new IllegalStateException();
         if (!this.isWorldIdle()) {
             return false;
@@ -246,8 +256,11 @@ public final class WorldEngine {
             Logger.warn("Idle world had " + this.sectionTracker.getLoadedCacheCount() + " sections loaded while being freed");
         }
         this.refCount.set(FREED_REF_COUNT);
-        this.free0();
         return true;
+    }
+
+    public void closeRetired() {
+        this.free0();
     }
 
     private void free0() {

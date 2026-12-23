@@ -53,12 +53,13 @@ public class SectionSavingService {
             } else {
                 section.setNotDirty();
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {//1.48.0 (M14): errors too (out of memory while compressing kept the section loaded for good)
             Logger.error("Voxy saver had an exception while executing please check logs and report error", e);
             requeued = this.tryRequeue(task);
-        }
-        if (!requeued) {
-            section.release();
+        } finally {
+            if (!requeued) {
+                section.release();
+            }
         }
     }
 
@@ -106,8 +107,9 @@ public class SectionSavingService {
                 section.acquire(); //Acquire the section for use
             }
 
-            //Hard limit the save count to prevent OOM
-            if ((!nonBlocking) && this.getTaskCount() > SOFT_MAX_QUEUE_SIZE) {
+            //Hard limit the save count to prevent OOM. 1.48.0 (M14): never on the game's own threads, compressing and
+            // writing sections there was a stutter; they add one section at a time, the workers that fill the queue still help
+            if ((!nonBlocking) && this.getTaskCount() > SOFT_MAX_QUEUE_SIZE && !isGameThread()) {
                 //wait a bit
                 Thread.yield();
                 /*
@@ -144,6 +146,11 @@ public class SectionSavingService {
         return false;
     }
 
+    private static boolean isGameThread() {
+        return com.mojang.blaze3d.systems.RenderSystem.isOnRenderThread()
+                || Thread.currentThread().getThreadGroup() == net.minecraftforge.fml.util.thread.SidedThreadGroups.SERVER;
+    }
+
     private void saveSync(WorldEngine in, WorldSection section) {
         try {
             if (section.exchangeIsInSaveQueue(false)) {
@@ -152,7 +159,7 @@ public class SectionSavingService {
             } else {
                 section.setNotDirty();
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Logger.error("Voxy saver had an exception while synchronously saving section " + WorldEngine.pprintPos(section.key) + ", the changes to it are lost", e);
         }
     }
