@@ -574,7 +574,7 @@ public abstract class AbstractRenderPipeline extends TrackedObject {
 
             if (!hizBuilt) {
                 //Compute the mip chain
-                viewport.hiZBuffer.buildMipChain(depthBuffer, viewport.width, viewport.height);
+                viewport.hiZBuffer.buildMipChain(depthBuffer, viewport.width, viewport.height, this.fb.framebuffer.id);
                 hizBuilt = true;
                 //The frame counter only advances on culled frames, so "visible last frame" in the occlusion test
                 // compares against the previous culling pass rather than a skipped frame

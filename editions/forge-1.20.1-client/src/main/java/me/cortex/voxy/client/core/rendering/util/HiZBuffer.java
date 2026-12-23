@@ -6,23 +6,20 @@ import me.cortex.voxy.client.core.gl.GlTexture;
 import me.cortex.voxy.client.core.gl.GlVertexArray;
 import me.cortex.voxy.client.core.gl.shader.Shader;
 import me.cortex.voxy.client.core.gl.shader.ShaderType;
-import org.lwjgl.opengl.GL11;
 
 import static org.lwjgl.opengl.ARBDirectStateAccess.*;
-import static org.lwjgl.opengl.ARBShaderImageLoadStore.GL_TEXTURE_FETCH_BARRIER_BIT;
 import static org.lwjgl.opengl.GL11C.*;
 import static org.lwjgl.opengl.GL30C.*;
 import static org.lwjgl.opengl.GL33.glBindSampler;
 import static org.lwjgl.opengl.GL33.glGenSamplers;
 import static org.lwjgl.opengl.GL33C.glDeleteSamplers;
 import static org.lwjgl.opengl.GL33C.glSamplerParameteri;
-import static org.lwjgl.opengl.GL42C.GL_FRAMEBUFFER_BARRIER_BIT;
-import static org.lwjgl.opengl.GL42C.glMemoryBarrier;
 import static org.lwjgl.opengl.GL45C.glTextureBarrier;
 
 public class HiZBuffer {
     private final Shader hiz;
-    private final GlFramebuffer fb = new GlFramebuffer().name("HiZ");
+    //1.48.0 (M4): one framebuffer per level. One that changed its attachment between draws was validated again each time
+    private GlFramebuffer[] levelFbs = new GlFramebuffer[0];
     private final int sampler = glGenSamplers();
     private final int type;
     private GlTexture texture;
@@ -37,7 +34,6 @@ public class HiZBuffer {
         this(properties, GL_DEPTH24_STENCIL8);
     }
     public HiZBuffer(RenderProperties properties, int type) {
-        glNamedFramebufferDrawBuffer(this.fb.id, GL_NONE);
         this.type = type;
         this.hiz = Shader.make()
                 .apply(properties::apply)
@@ -72,26 +68,39 @@ public class HiZBuffer {
         this.width  = width;
         this.height = height;
 
-        this.fb.bind(GL_DEPTH_ATTACHMENT, this.texture, 0).verify();
+        this.levelFbs = new GlFramebuffer[this.levels];
+        for (int i = 0; i < this.levels; i++) {
+            this.levelFbs[i] = new GlFramebuffer().name("HiZ level " + i);
+            glNamedFramebufferDrawBuffer(this.levelFbs[i].id, GL_NONE);
+            this.levelFbs[i].bind(GL_DEPTH_ATTACHMENT, this.texture, i);
+        }
+        this.levelFbs[0].verify();
     }
 
-    public void buildMipChain(int srcDepthTex, int width, int height) {
+    private void freeTexture() {
+        for (var fb : this.levelFbs) {
+            if (fb != null) fb.free();
+        }
+        this.levelFbs = new GlFramebuffer[0];
+        if (this.texture != null) {
+            this.texture.free();
+            this.texture = null;
+        }
+    }
+
+    /** Leaves {@code restoreFb} bound (the pipeline's LOD framebuffer; the raster occlusion test draws into it next). */
+    public void buildMipChain(int srcDepthTex, int width, int height, int restoreFb) {
         //Level 0 is exactly half the source (1.45.1), not the next lower power of two: with a non-2:1 ratio a texel's
         // footprint can span 3 source texels and a 2x2 reduction misses some, so geometry slivers were culled.
         // hiz/blit.fsh makes every level an exact 2:1 reduction, odd sizes included.
         if (this.texture == null || this.srcWidth != width || this.srcHeight != height) {
-            if (this.texture != null) {
-                this.texture.free();
-                this.texture = null;
-            }
+            this.freeTexture();
             this.srcWidth = width;
             this.srcHeight = height;
             this.alloc(Math.max(1, width>>1), Math.max(1, height>>1));
         }
         glBindVertexArray(GlVertexArray.STATIC_VAO);
-        int boundFB = GL11.glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
         this.hiz.bind();
-        glBindFramebuffer(GL_FRAMEBUFFER, this.fb.id);
 
         glDepthFunc(GL_ALWAYS);
         glDepthMask(true);
@@ -108,11 +117,12 @@ public class HiZBuffer {
         int cw = this.width;
         int ch = this.height;
         for (int i = 0; i < this.levels; i++) {
-            this.fb.bind(GL_DEPTH_ATTACHMENT, this.texture, i);
+            glBindFramebuffer(GL_FRAMEBUFFER, this.levelFbs[i].id);
             glViewport(0, 0, cw, ch); cw = Math.max(cw/2, 1); ch = Math.max(ch/2, 1);
             glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+            //The next level reads this one while the same texture is attached. (glMemoryBarrier is for shader image and
+            // buffer writes; there are none here)
             glTextureBarrier();
-            glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT|GL_TEXTURE_FETCH_BARRIER_BIT);
             if (i==0) {
                 glBindTextureUnit(0, this.texture.id);
             }
@@ -121,17 +131,13 @@ public class HiZBuffer {
 
         glDepthFunc(this.properties.closerEqualDepthCompare());
         glDisable(GL_DEPTH_TEST);
-        glBindFramebuffer(GL_FRAMEBUFFER, boundFB);
+        glBindFramebuffer(GL_FRAMEBUFFER, restoreFb);
         glViewport(0, 0, width, height);
         glBindVertexArray(0);
     }
 
     public void free() {
-        this.fb.free();
-        if (this.texture != null) {
-            this.texture.free();
-            this.texture = null;
-        }
+        this.freeTexture();
         glDeleteSamplers(this.sampler);
         this.hiz.free();
     }
