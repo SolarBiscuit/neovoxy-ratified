@@ -2,6 +2,18 @@
 
 Bump `mod_version` before each jar rebuild: +0.0.1 per change, +0.1.0 for 500+ changed lines.
 
+## 1.50.0-alpha (Forge 1.20.1 edition, 2026-12-24)
+- Fixed: "Extended chunk request" did nothing. Its mixins were in the jar, but Forge was never told to load them (L8). The
+  option stays off by default.
+- Fixed: blocks changed in a chunk that stays loaded beyond the render distance were missing from the LODs until it unloaded
+  (NVX-020). That happens with the extended chunk request, and on servers with a larger view distance than yours.
+- Changed: distant Create shafts and cogwheels are drawn with one call instead of one each (M25).
+- Changed: the meshes of distant Create contraptions and trains no longer stay in memory a second time while they are drawn (M25).
+- Fixed: the Chinese translation lacked 2 texts and had 20 that are no longer used.
+- Build: `check` finds mixin configs that Forge would not load, mixin classes in no config, and language files that differ.
+  `-PverifyJava=21` or `25` runs the checks on that JDK (M30).
+- Build: the repository now has the Visus API it compiles against, so it builds without a copy of Visus.
+
 ## 1.49.0-alpha (Forge 1.20.1 edition, 2026-12-24)
 LOD shader extension API 7, for AtmospheraLib 0.20.0 and later. Extensions written for API 1 to 6 work unchanged.
 - New: an extension can ask for section reports again without remeshing (`requestSectionReport`, NV-5). After a join this

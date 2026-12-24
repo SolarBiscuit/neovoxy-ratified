@@ -5,6 +5,17 @@ One commit message per built version, newest first, ready to paste. Nothing here
 ## 2026-12-24
 
 ```
+1.50.0-alpha: version and changelog
+```
+
+- `9650b7d8` 1.50.0-alpha: README names, links and build section
+- `a399a0b8` 1.50.0-alpha: the Visus API comes with the repository, checks run on other JDKs (M30)
+- `b2334df2` 1.50.0-alpha: both language files have the same keys, checked (H26)
+- `599d9ff2` 1.50.0-alpha: Create kinetics in one draw, contraption meshes off the heap (M25)
+- `75f75ed1` 1.50.0-alpha: edits in chunks that stay loaded out of view reach the LODs (NVX-020)
+- `050a2019` 1.50.0-alpha: the extended chunk request is loaded, and a check that finds such gaps (L8)
+
+```
 1.49.0-alpha: version and changelog
 ```
 
