@@ -1,4 +1,4 @@
-// NeoVoxy LOD shader extension contract, API 5 (me.cortex.voxy.client.api.ext.LodShaderExtensions).
+// NeoVoxy LOD shader extension contract, API 7 (me.cortex.voxy.client.api.ext.LodShaderExtensions).
 //
 // GL state contract (NeoVoxy 1.45.1, all API versions):
 //   - NeoVoxy's during LOD draws: uniform buffer binding 0, shader storage bindings 0-15, texture units 0-7. Bind your
@@ -19,6 +19,15 @@
 //   - Composite (1.46.0): the LOD colour stays premultiplied through the composite. Translucent output may add light
 //     beyond its coverage (rgb > alpha, e.g. a reflection over nothing); it is no longer clamped by an un-premultiply.
 //
+// API 7 (NeoVoxy 1.49.0): nothing changes in these shaders either. Java side: requestSectionReport (columns and emitters
+// of every loaded section again, without a remesh), onWorldClosed, and glslFogSplit for the composite fog hook: statements
+// inside
+//   void voxyExt_fogSplit(vec3 position, float dist, inout vec3 transmittance, inout vec3 scattered, inout float builtIn)
+// (transmittance 1 and scattered 0 on entry), used instead of glslFog when targetApi() is 7 or more.
+// The functions that hold the fog code are numbered (voxyExt_fog0, ...): do not call them by name.
+//
+// API 6 (NeoVoxy 1.47.2): nothing changes in these shaders either. Java side: requestSectionRemesh.
+//
 // API 5 (NeoVoxy 1.45.0): nothing changes in these shaders either. Java side: animationRefreshHz (how often an
 // animating extension needs a new still-camera LOD image), afterLodDraw / beforeComposite / afterComposite, the
 // REQUIRE_SHADES_WATER flag, lodFarDistance(), and units 8-15 (was 8-13). The entries array of sectionEmitters and the
@@ -34,8 +43,8 @@
 // Imported by lod/gl46/quads3.vert and quads.frag after bindings.glsl. Hooks only run without shader packs.
 //
 // Defines set by NeoVoxy (only while an extension is active):
-//   VOXY_EXT_API <n>, VOXY_EXT_NATIVE 1    always; n is LodShaderExtensions.API_VERSION (5). API 1 builds lack
-//                                          everything marked "API 2" below; API 3-5 add no terrain GLSL
+//   VOXY_EXT_API <n>, VOXY_EXT_NATIVE 1    always; n is LodShaderExtensions.API_VERSION. API 1 builds lack
+//                                          everything marked "API 2" below; API 3-7 add no terrain GLSL
 //   VOXY_EXT_VERTEX / VOXY_EXT_FRAGMENT    both always: both hooks run in both passes (NeoVoxy 1.43.4+; before, only
 //                                          when some extension had statements for that stage). Extensions whose
 //                                          vertex and fragment statements are all blank are not compiled in at all.

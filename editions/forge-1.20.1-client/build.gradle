@@ -199,7 +199,27 @@ tasks.register('verifyCulling', JavaExec) {
     }
 }
 
+// 1.49.0 (L2): the GLSL contract extension authors read names the API version the code has
+tasks.register('checkApiDocVersion') {
+    group = 'verification'
+    description = 'Checks that the header of lod/ext/api.glsl names LodShaderExtensions.API_VERSION'
+    def code = file('src/main/java/me/cortex/voxy/client/api/ext/LodShaderExtensions.java')
+    def doc = file('src/main/resources/assets/voxy/shaders/lod/ext/api.glsl')
+    inputs.files(code, doc)
+    doLast {
+        def version = (code.getText('UTF-8') =~ /int API_VERSION = (\d+);/).with { it.find() ? it.group(1) : null }
+        def header = (doc.getText('UTF-8') =~ /^\/\/ NeoVoxy LOD shader extension contract, API (\d+) /).with { it.find() ? it.group(1) : null }
+        def note = doc.getText('UTF-8') =~ /(?m)^\/\/ API ${version} \(/
+        if (version == null || header != version || !note.find()) {
+            throw new GradleException("LodShaderExtensions.API_VERSION is ${version}, the header of api.glsl says ${header}" +
+                    " and needs an 'API ${version} (' note")
+        }
+        logger.lifecycle("OK: api.glsl documents extension API ${version}")
+    }
+}
+
 tasks.named('check') {
+    dependsOn tasks.named('checkApiDocVersion')
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),

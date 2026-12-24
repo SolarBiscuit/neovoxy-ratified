@@ -42,6 +42,10 @@ import java.util.regex.Pattern;
  * API 6 (NeoVoxy 1.47.2) adds, again without changing anything before it: {@link #requestSectionRemesh}, which makes
  * every loaded LOD section mesh (and so report its columns and emitters) again without tearing the renderer down.
  * <p>
+ * API 7 (NeoVoxy 1.49.0) adds, again without changing anything before it: {@link #requestSectionReport}, the same reports
+ * without a mesh ({@link #CAP_SECTION_REPORT}); {@link LodShaderExtension#onWorldClosed} ({@link #CAP_WORLD_CLOSED}); and fog
+ * given as transmittance and scattered light ({@link LodShaderExtension#glslFogSplit}, {@link #CAP_FOG_SPLIT}).
+ * <p>
  * Failure isolation (1.45.1): every call into an extension is guarded. An extension that throws is logged once per
  * method and disabled after {@value #MAX_FAILURES} failures; one whose LOD shader code does not compile on its own is
  * disabled alone; the others keep running. {@code /voxy debug ext} lists disabled extensions with the reason.
@@ -57,7 +61,7 @@ import java.util.regex.Pattern;
  * the whole process for a GL call on a thread without a context: the game closed with no crash report on join.)
  */
 public final class LodShaderExtensions {
-    public static final int API_VERSION = 6;
+    public static final int API_VERSION = 7;
 
     /** The translucent pass gets {@code f.sceneDepth}: linear depth of the opaque LOD terrain behind the fragment. */
     public static final int REQUIRE_OPAQUE_DEPTH = 1;
