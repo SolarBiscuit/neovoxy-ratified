@@ -69,11 +69,4 @@ versionRange="[1.0,)"
 ordering="AFTER"
 side="CLIENT"
 
-[[mixins]]
-config="client.voxy.mixins.json"
-
-[[mixins]]
-config="common.voxy.mixins.json"
-
-[[mixins]]
-config="fakesight.voxy.mixins.json"
+# Forge 1.20.1 takes the mixin configs from the manifest (MixinConfigs), not from here: see build.gradle

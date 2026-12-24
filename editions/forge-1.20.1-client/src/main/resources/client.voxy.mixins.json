@@ -6,11 +6,6 @@
   "plugin": "me.cortex.voxy.client.mixin.ClientVoxyMixinPlugin",
   "compatibilityLevel": "JAVA_17",
   "client": [
-//? if fabric {
-    /*"flashback.MixinFlashbackMeta",
-    "flashback.MixinFlashbackRecorder",
-*///? }
-
     "iris.CustomUniformsAccessor",
     "iris.IrisRenderingPipelineAccessor",
     "iris.MixinCustomUniforms",
@@ -23,41 +18,27 @@
     "iris.MixinProgramSet",
     "iris.MixinShaderPackSourceNames",
     "iris.MixinStandardMacros",
-    // "minecraft.MixinBlockableEventLoop",
     "minecraft.MixinClientChunkCache",
     "minecraft.AccessorBlockColors",
     "minecraft.AccessorServerChunkCache",
     "minecraft.MixinBeaconRenderer",
-//? if 1.20.1
-    "sodium.AccessorSodiumOptionsGUI",
-
-//? if 1.20.1
-    "sodium.MixinSodiumOptionsGUI",
-
-//? if 1.21.1
-    //"minecraft.MixinClientCommonPacketListenerImpl",
-
     "minecraft.MixinClientLevel",
     "minecraft.MixinClientPacketListener",
     "minecraft.MixinDebugScreenOverlay",
     "minecraft.MixinFogRenderer",
     "minecraft.MixinGameRenderer",
-    // "minecraft.MixinGlDebug",
     "minecraft.MixinLevelRenderer",
     "minecraft.MixinMinecraft",
     "minecraft.MixinModelManager",
     "minecraft.MixinRenderSystem",
-//? if 1.21.1
-    //"minecraft.MixinWindow",
-
     "sodium.AccessorChunkTracker",
     "sodium.AccessorRenderSectionManager",
+    "sodium.AccessorSodiumOptionsGUI",
     "sodium.AccessorSodiumWorldRenderer",
     "sodium.MixinChunkJobQueue",
     "sodium.MixinCloudRenderer",
-    // "sodium.MixinDefaultChunkRenderer",
-    // "sodium.MixinRenderRegionManager",
     "sodium.MixinRenderSectionManager",
+    "sodium.MixinSodiumOptionsGUI",
     "sodium.MixinSodiumWorldRenderer"
   ],
   "injectors": {

@@ -57,9 +57,12 @@ loom {
 
     forge {
         convertAccessWideners = true
+        // Forge 1.20.1 loads only what the jar manifest's MixinConfigs names, which Loom writes from this list. It ignores
+        // [[mixins]] in mods.toml (that is NeoForge). checkMixinConfigs compares the list with the files
         mixinConfigs = [
                 'client.voxy.mixins.json',
-                'common.voxy.mixins.json'
+                'common.voxy.mixins.json',
+                'fakesight.voxy.mixins.json'
         ]
     }
 
@@ -223,8 +226,56 @@ tasks.register('checkApiDocVersion') {
     }
 }
 
+// 1.50.0 (L8): fakesight.voxy.mixins.json was in the jar but in no manifest, so the extended request distance never worked
+tasks.register('checkMixinConfigs') {
+    group = 'verification'
+    description = 'Checks that every mixin config is strict JSON, is listed for the manifest and names exactly the mixin classes there are'
+    def resources = file('src/main/resources')
+    def javaDir = file('src/main/java')
+    def listed = loom.forge.mixinConfigs.get().toSet()
+    inputs.dir resources
+    inputs.dir javaDir
+    inputs.property 'listed', listed
+    doLast {
+        def problems = []
+        def configs = resources.listFiles().findAll { it.name.endsWith('.mixins.json') }
+        def names = configs*.name.toSet()
+        (names - listed).each { problems << "${it} is not in loom.forge.mixinConfigs: Forge never loads it" }
+        (listed - names).each { problems << "loom.forge.mixinConfigs lists ${it}, which does not exist" }
+        def used = [] as Set
+        configs.each { config ->
+            def json
+            try {
+                json = new groovy.json.JsonSlurper().parse(config, 'UTF-8')
+            } catch (Exception e) {
+                problems << "${config.name} is not strict JSON: ${e.message.readLines().first()}"
+                return
+            }
+            def entries = ['mixins', 'client', 'server'].collectMany { json[it] ?: [] }
+            if (json.plugin) {
+                // Mixins the plugin adds for the mods that are there
+                def plugin = new File(javaDir, json.plugin.replace('.', '/') + '.java')
+                entries += plugin.getText('UTF-8').findAll(/mixins\.add\("([^"]+)"\)/) { all, name -> name }
+            }
+            entries.countBy { it }.each { name, count ->
+                if (count > 1) problems << "${config.name} lists ${name} ${count} times"
+                def path = "${json.package}.${name}".replace('.', '/') + '.java'
+                used << path
+                if (!new File(javaDir, path).isFile()) problems << "${config.name} lists ${name}, which does not exist"
+            }
+        }
+        javaDir.eachFileRecurse { f ->
+            if (!f.name.endsWith('.java') || !(f.getText('UTF-8') =~ /(?m)^@Mixin\b/).find()) return
+            def path = javaDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+            if (!used.contains(path)) problems << "${path} is in no mixin config"
+        }
+        if (problems) throw new GradleException("Mixin config check failed:\n  " + problems.join("\n  "))
+        logger.lifecycle("OK: ${configs.size()} mixin configs in the manifest, ${used.size()} mixins")
+    }
+}
+
 tasks.named('check') {
-    dependsOn tasks.named('checkApiDocVersion')
+    dependsOn tasks.named('checkApiDocVersion'), tasks.named('checkMixinConfigs')
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),
