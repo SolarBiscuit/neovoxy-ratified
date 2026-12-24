@@ -109,8 +109,9 @@ dependencies {
     // supplies the Iris-compatible implementation API used by the shader integration sources.
     modImplementation "org.embeddedt:embeddium-${project.minecraft_version}:${project.embeddium_version}"
     modCompileOnly "maven.modrinth:oculus:${project.oculus_compile_version}"
-    // The Visus LOD API: used only when the visus mod is loaded (compat/visus), shipped by Visus itself
-    compileOnly "dev.visus:visus-api:0.1.0"
+    // The Visus LOD API: used only when the visus mod is loaded (compat/visus), shipped by Visus itself. Only what
+    // revision 1 (visus-api 0.1.0, Visus 0.5) has is called: VisusPath.MIN_REVISION
+    compileOnly "dev.visus:visus-api:0.3.0"
     modCompileOnly("maven.modrinth:LNytGWDc:8amzvn9x") { transitive = false }
     modCompileOnly("net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91") { transitive = false }
     modCompileOnly("dev.engine-room.flywheel:flywheel-forge-1.20.1:1.0.5") { transitive = false }

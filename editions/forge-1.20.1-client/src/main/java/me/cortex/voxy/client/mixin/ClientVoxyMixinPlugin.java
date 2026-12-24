@@ -51,9 +51,19 @@ public class ClientVoxyMixinPlugin implements IMixinConfigPlugin {
      */
     public static boolean hasVisusApi() {
         if (!isModLoaded("visus")) return false;
-        String version = modVersion("visus");
+        return visusVersionHasApi(modVersion("visus"));
+    }
+
+    /** "1.20.1-", "mc1.20.1-", "mc-1.20.1-" and the like in front of the mod's own version. */
+    private static final java.util.regex.Pattern MC_VERSION_PREFIX =
+            java.util.regex.Pattern.compile("^(?:mc-?)?1\\.\\d+(?:\\.\\d+)?[-+_](?=\\d)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Visus 0.5.0 or newer by its version string; true when there is none to read. No game classes (verifyVisusVersion). */
+    static boolean visusVersionHasApi(String version) {
         if (version == null) return true;
         try {
+            //1.49.0 (M20): "1.20.1-0.4.0" was read as version 1.20
+            version = MC_VERSION_PREFIX.matcher(version).replaceFirst("");
             String[] parts = version.split("[^0-9]+");
             int index = parts.length > 0 && parts[0].isEmpty() ? 1 : 0;
             if (parts.length <= index) return true;//Not a version number (a development build): assume the current API

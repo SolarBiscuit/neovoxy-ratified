@@ -54,6 +54,8 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
     /** The shader storage bindings NeoVoxy asks Visus for (the pack buffers of voxy.json). */
     private static final int STORAGE_BINDINGS = 8;
     private static final String OWNER = "voxy";
+    /** The oldest API revision that has everything called here. Raise it with the first use of something newer. */
+    private static final int MIN_REVISION = 1;
 
     /** What NeoVoxy keeps per pack pipeline. */
     private static final class Entry {
@@ -134,6 +136,11 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
             Logger.error("Visus is installed but has not installed its API; NeoVoxy cannot reach shader packs");
             return;
         }
+        if (found.revision() < MIN_REVISION) {
+            Logger.error("Visus has API revision " + found.revision() + ", NeoVoxy needs " + MIN_REVISION
+                    + " or newer; NeoVoxy cannot reach shader packs. Update Visus");
+            return;
+        }
         api = found;
         try {
             storageBase = found.lod().samplerUnits().allocateStorageBindings(OWNER, STORAGE_BINDINGS);
@@ -144,6 +151,13 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
         found.lod().register((LodProgramProvider) instance);
         found.lod().addListener(instance);
         found.lod().register((UniformContributor) instance);
+        //Shaders turned off: the last pack's patches (its whole LOD shader sources) go. A pack change needs no clearing
+        // here, every program set replaces its own directory's entry, and Visus builds dimension sets after this runs
+        found.addReloadListener(packInUse -> {
+            if (!packInUse) {
+                instance.patches.clear();
+            }
+        });
         Logger.info("Registered with Visus (API revision " + found.revision() + "), storage bindings from " + storageBase);
     }
 
@@ -200,7 +214,7 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
         Entry entry = builtFor;
         if (entry == null || entry.data != data) {
             entry = null;
-            for (Entry candidate : instance.entries.values()) {
+            if (instance != null) for (Entry candidate : instance.entries.values()) {
                 if (candidate.data == data) {
                     entry = candidate;
                     break;
@@ -294,10 +308,11 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
     @Override
     public void onProgramSetBuilt(PackSources sources) throws LodPackException {
         String directory = sources.directory();
+        //1.49.0: first, so that nothing below can leave the last pack's patch for this one's pipeline
+        this.patches.remove(directory);
         if (!VoxyConfig.CONFIG.isRenderingEnabled()) {
             ShaderCompatStatus.reset();
             IrisShaderPatch.CURRENT_PACK_HAS_PATCH = false;
-            this.patches.remove(directory);
             return;
         }
         Function<String, String> read = path -> sources.read(path).orElse(null);
@@ -311,11 +326,9 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
             // so the flag that made the pipeline factory wait for a patched pipeline must not stay on
             IrisShaderPatch.CURRENT_PACK_HAS_PATCH = false;
             ShaderCompatStatus.setUnpatchedFallback();
-            this.patches.remove(directory);
             throw new LodPackException(e.getMessage(), e);
         }
         if (patch == null) {
-            this.patches.remove(directory);
             return;
         }
         this.patches.put(directory, patch);
@@ -373,10 +386,11 @@ public final class VisusPath implements LodProgramProvider, LodPipelineListener,
 
     @Override
     public void onPipelineDestroyed(PipelineView pipeline) {
-        IrisUtil.CAPTURED_VIEWPORT_PARAMETERS = null;
         Entry entry = this.entries.remove(pipeline);
         boolean usedByRenderer = entry == null || builtFor == entry || builtFor == null;
         if (usedByRenderer) {
+            //1.49.0: only then. Another dimension's pipeline going away took this frame's viewport from the one in use
+            IrisUtil.CAPTURED_VIEWPORT_PARAMETERS = null;
             var levelRenderer = Minecraft.getInstance().levelRenderer;
             if (levelRenderer != null) {
                 var renderer = ((IGetVoxyRenderSystem) levelRenderer).voxy$getRenderSystem();
