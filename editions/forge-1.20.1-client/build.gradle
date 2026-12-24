@@ -12,9 +12,20 @@ base {
 
 repositories {
     mavenCentral()
-    // visus-api (MIT) is published by the Visus build; NeoVoxy compiles against it and never bundles it
-    mavenLocal {
-        content { includeGroup 'dev.visus' }
+    // visus-api (MIT), copied from the Visus build: it is on no public repository, and before 1.50.0 only a PC that had
+    // built Visus could build NeoVoxy. Compiled against, never bundled
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'VisusApi'
+                url = file('buildtools/maven')
+                metadataSources {
+                    mavenPom()
+                    ignoreGradleMetadataRedirection()
+                }
+            }
+        }
+        filter { includeGroup 'dev.visus' }
     }
     maven { url = 'https://maven.minecraftforge.net/' }
     maven { url = 'https://maven.blamejared.com/' }
@@ -115,7 +126,7 @@ dependencies {
     // The Visus LOD API: used only when the visus mod is loaded (compat/visus), shipped by Visus itself. Only what
     // revision 1 (visus-api 0.1.0, Visus 0.5) has is called: VisusPath.MIN_REVISION
     compileOnly "dev.visus:visus-api:0.3.0"
-    modCompileOnly("maven.modrinth:LNytGWDc:8amzvn9x") { transitive = false }
+    modCompileOnly("maven.modrinth:LNytGWDc:8amzvn9x") { transitive = false } // Create 6.0.8 for Forge 1.20.1
     modCompileOnly("net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91") { transitive = false }
     modCompileOnly("dev.engine-room.flywheel:flywheel-forge-1.20.1:1.0.5") { transitive = false }
 
@@ -205,6 +216,16 @@ tasks.register('verifyCulling', JavaExec) {
         dependsOn tasks.named('verificationClasses')
         classpath = sourceSets.verification.runtimeClasspath
         mainClass = spec[0]
+    }
+}
+
+// 1.50.0: -PverifyJava=21 (or 25) runs the checks on that JDK instead of the one Gradle runs on. The build stays on 17
+if (project.hasProperty('verifyJava')) {
+    tasks.withType(JavaExec).matching { it.name.startsWith('verify') }.configureEach {
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(project.property('verifyJava') as int) }
+        // Another JDK is another result
+        inputs.property 'verifyJava', project.property('verifyJava')
+        doFirst { logger.lifecycle("${name} on Java ${javaLauncher.get().metadata.javaRuntimeVersion}") }
     }
 }
 
