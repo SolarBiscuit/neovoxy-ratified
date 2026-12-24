@@ -172,4 +172,16 @@ public interface LodShaderExtension {
     /** API 5: render thread, right after the LOD composite. */
     default void afterComposite() {
     }
+
+    // ---- API 7 --------------------------------------------------------------------------------------------------
+
+    /**
+     * API 7 ({@link LodShaderExtensions#CAP_WORLD_CLOSED}): render thread, once each time the client leaves a world or
+     * server (not on a dimension change), after NeoVoxy stopped its LOD renderer. No {@link #sectionEmitters} or
+     * {@link #sectionColumns} call for that world is running or follows, so this is the place to drop what they gave. The
+     * client level is already gone or about to be: do not use it. Called for every registered extension that is not
+     * disabled, also with a shader pack on or without any LOD renderer in that session.
+     */
+    default void onWorldClosed() {
+    }
 }

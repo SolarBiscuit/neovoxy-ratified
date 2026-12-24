@@ -209,13 +209,15 @@ public final class LodShaderExtensions {
 
     /** API 7: {@link #requestSectionReport}. */
     public static final int CAP_SECTION_REPORT = 32768;
+    /** API 7: {@link LodShaderExtension#onWorldClosed}. */
+    public static final int CAP_WORLD_CLOSED = 65536;
 
     /** Everything this NeoVoxy build supports ({@code CAP_*}). */
     public static int capabilities() {
         return CAP_VERTEX | CAP_FRAGMENT | CAP_MATERIAL | CAP_ANCHOR | CAP_OPAQUE_DEPTH | CAP_DUAL_SOURCE | CAP_UNMERGED_FOLIAGE
                 | CAP_LIGHTMAP | CAP_SECTION_EMITTERS | CAP_FOG | CAP_SECTION_COLUMNS
                 | CAP_ANIMATION_RATE | CAP_PASS_CALLBACKS | CAP_SHADES_WATER | CAP_FAR_DISTANCE
-                | CAP_SECTION_REPORT;
+                | CAP_SECTION_REPORT | CAP_WORLD_CLOSED;
     }
 
     /**
@@ -663,6 +665,15 @@ public final class LodShaderExtensions {
      */
     public static void onSessionEnd() {
         forgetEmitterWords();
+        //API 7. The renderer is gone (it waits for its mesh and report jobs), so this comes after the last report
+        for (Entry entry : ENTRIES) {
+            if (entry.disabled()) continue;
+            try {
+                entry.extension.onWorldClosed();
+            } catch (Throwable t) {
+                fail(entry, "onWorldClosed", t);
+            }
+        }
     }
 
     /** Mesh build and report threads: gives a section to every extension that asked for its emitters or columns. */
