@@ -2,7 +2,7 @@ Fork of John Snow's fork with a whole slew of changes (many optimizations, but a
 
 # Neo Voxy · 多版本
 
-[English](README_EN.md)
+[1.20.1 Forge 版说明 / 1.20.1 Forge notes (English)](editions/forge-1.20.1-client/README.md)
 
 Neo Voxy 由 **JohnSnow** 维护，基于 [NHblock714/voxy](https://github.com/NHblock714/voxy) 继续维护多版本、客户端优化与可选模组联动。
 
@@ -19,9 +19,9 @@ Neo Voxy 由 **JohnSnow** 维护，基于 [NHblock714/voxy](https://github.com/N
 
 | 版本 | 安装位置 | 渲染前置 | Java | 发布文件 |
 |---|---|---|---:|---|
-| Minecraft 1.21.1 · NeoForge | 客户端必装，服务端可选 | Sodium 0.8.x / Iris 1.8.12+ | 21 | `neo-voxy-0.5.0-alpha.6-mc1.21.1-neoforge.jar` |
-| Minecraft 1.20.1 · Forge | 仅客户端 | Embeddium / Oculus | 17 | `neo-voxy-0.3.5-alpha.2-mc1.20.1-forge-client.jar` |
-| Minecraft 26.1.2 · NeoForge | 仅客户端 | Sodium 0.9.2 / Iris 1.11.4+ | 25 | `neo-voxy-0.3.4-mc26.1.2-neoforge-client.jar` |
+| Minecraft 1.21.1 · NeoForge | 客户端必装，服务端可选 | Sodium 0.8.x / Iris 1.8.12+ | 21 | `neo-voxy-<version>-mc1.21.1-neoforge.jar` |
+| Minecraft 1.20.1 · Forge | 仅客户端 | Embeddium 或 Xenon / Oculus 或 Visus | 17、21、25 | `neovoxy-forgeplus-<version>-mc1.20.1-forge-client.jar` |
+| Minecraft 26.1.2 · NeoForge | 仅客户端 | Sodium 0.9.2 / Iris 1.11.4+ | 25 | `neo-voxy-<version>-mc26.1.2-neoforge-client.jar` |
 
 ## 安装与服务器兼容（1.21.1）
 
@@ -48,14 +48,14 @@ Neo Voxy 由 **JohnSnow** 维护，基于 [NHblock714/voxy](https://github.com/N
 | Sodium / Embeddium 设置集成 | ✅ | ✅ | ✅ | 提供 Neo Voxy 设置入口 |
 | Iris / Oculus 光影管线 | ✅ | ✅ | ✅ | 提供对应平台的光影渲染支持 |
 | 环境雾、天空雾与流体效果 | ✅ | ✅ | ✅ | 修复远景雾效与流体显示 |
-| 圆形 LOD 交接 | ✅ | ❌ | ✅ | 在原版区块与 LOD 之间进行圆形交接 |
+| 圆形 LOD 交接 | ✅ | ✅ | ✅ | 在原版区块与 LOD 之间进行圆形交接 |
 | 地面植物交叉模型 | ✅ | ✅ | ✅ | 使用轻量交叉模型显示植物 |
 | 树叶 LOD 模式 | ✅ | ✅ | ✅ | 提供性能、平衡和质量模式 |
 | 扩展区块请求 | ✅ | ✅ | ✅ | 单人游戏中请求更远区块，默认关闭 |
 | LOD 群系水色 | ✅ | ✅ | ✅ | 处理不同群系之间的水色过渡 |
 | LOD 构建压力控制 | ✅ | ✅ | ✅ | 调整帧率与构建速度的优先级 |
 | 世界曲率 | ✅ | ✅ | ✅ | 在 GPU 顶点阶段弯曲远景地形 |
-| 远景信标光束 | ✅ | — | — | 在远距离显示信标光束 |
+| 远景信标光束 | ✅ | ✅ | — | 在远距离显示信标光束 |
 | 扩展高度世界坐标 | ✅ | — | — | 支持超出原版高度范围的 LOD |
 
 `✅` 表示支持，`❌` 表示未提供，`—` 表示不适用。圆形 LOD 交接与光影包自带的交接功能同时启用时，建议关闭其中一项。
@@ -89,21 +89,16 @@ Neo Voxy 由 **JohnSnow** 维护，基于 [NHblock714/voxy](https://github.com/N
 
 ## 构建
 
-Windows 单独构建：
+本分支只包含 1.20.1 Forge 版（JDK 17）：
 
 ```powershell
-.\scripts\build.ps1 neoforge-1.21.1
-.\scripts\build.ps1 client-1.20.1
-.\scripts\build.ps1 client-26.1.2
+cd editions\forge-1.20.1-client
+.\gradlew.bat --no-daemon check build
 ```
 
-构建全部版本：
+Linux 使用 `./gradlew`。产物位于 `editions/forge-1.20.1-client/build/libs/`。`check -PverifyJava=21`（或 25）在该 JDK 上运行检查。1.21.1 与 26.1.2 版的源码和构建脚本在 `multiversion` 分支。
 
-```powershell
-.\scripts\build-all.ps1
-```
-
-脚本优先读取 `JAVA_HOME_17`、`JAVA_HOME_21` 和 `JAVA_HOME_25`。Linux/macOS 可使用 `scripts/build.sh` 和 `scripts/build-all.sh`。最终产物复制到 `dist/`。
+This branch has only the 1.20.1 Forge edition. Build it with JDK 17 as above; the other editions are on `multiversion`.
 
 ## 许可证
 

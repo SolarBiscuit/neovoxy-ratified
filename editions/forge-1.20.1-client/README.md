@@ -38,7 +38,7 @@ LOD tints are sampled on the client thread so Polytone colormaps (Rainbow's Foli
 Forge's named module layers, so Java 24+ may still print a JEP 472 "restricted method" warning for them. It is
 harmless. Nothing in NeoVoxy needs `--add-opens` or `jdk.incubator.vector`.
 
-### LOD shader extensions (API 5)
+### LOD shader extensions (API 7)
 
 Extensions (AtmospheraLib and its family) get texture units 8-15. NeoVoxy uses 0-7 during LOD draws and the
 composite, and clears 8-15 at the end of the frame. Uniform binding 0 and storage bindings 0-15 are NeoVoxy's while it
