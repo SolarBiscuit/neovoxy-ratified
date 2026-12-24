@@ -13,6 +13,7 @@ import org.lwjgl.system.MemoryStack;
 
 import static org.lwjgl.opengl.GL20C.nglUniformMatrix4fv;
 import static org.lwjgl.opengl.GL20C.glUniform2f;
+import static org.lwjgl.opengl.GL20C.glVertexAttrib3f;
 import static org.lwjgl.opengl.GL33C.glBindSampler;
 import static org.lwjgl.opengl.GL45C.glBindTextureUnit;
 
@@ -103,6 +104,8 @@ public final class DistantBlockShader {
         glBindTextureUnit(0, Minecraft.getInstance().getTextureManager()
                 .getTexture(TextureAtlas.LOCATION_BLOCKS).getId());
         glBindSampler(0, 0);
+        //Meshes outside a DistantMeshBatch have no such array: they read this value
+        glVertexAttrib3f(DistantMeshBatch.OFFSET_ATTRIBUTE, 0.0f, 0.0f, 0.0f);
         LightMapHelper.bind(1);
     }
 

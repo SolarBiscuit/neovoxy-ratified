@@ -10,6 +10,7 @@ import me.cortex.voxy.client.compat.LodPipelineHooks;
 import me.cortex.voxy.client.compat.distant.DistantBlockShader;
 import me.cortex.voxy.client.compat.distant.DistantCulling;
 import me.cortex.voxy.client.compat.distant.DistantMesh;
+import me.cortex.voxy.client.compat.distant.DistantMeshBatch;
 import me.cortex.voxy.client.compat.distant.DistantVertexCapture;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
@@ -53,6 +54,8 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     // captured again at every scan. Forgotten with their chunk, and now and then: a renderer may start drawing later
     private final Long2IntOpenHashMap withoutMesh = new Long2IntOpenHashMap();
     private final ArrayList<Snapshot> visible = new ArrayList<>();
+    //Every snapshot's mesh
+    private final DistantMeshBatch batch = new DistantMeshBatch();
     private final LongOpenHashSet present = new LongOpenHashSet();
     private boolean snapshotsRemoved;
     private int pruneTicks;
@@ -78,13 +81,13 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     private static final class Snapshot {
         final long key;
         final int x, y, z;
-        final DistantMesh mesh;
+        final DistantMeshBatch.Mesh mesh;
         //What the stored copy was captured from (see storedHash)
         final int storedHash;
         //Block state id, -1 for one restored from disk and not compared with the world yet
         int stateId;
 
-        Snapshot(long key, int x, int y, int z, int storedHash, int stateId, DistantMesh mesh) {
+        Snapshot(long key, int x, int y, int z, int storedHash, int stateId, DistantMeshBatch.Mesh mesh) {
             this.key = key;
             this.x = x;
             this.y = y;
@@ -138,7 +141,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
 
     private void put(Snapshot snapshot) {
         Snapshot old = this.snapshots.put(snapshot.key, snapshot);
-        if (old != null) old.mesh.free();
+        if (old != null) this.batch.remove(old.mesh);
         long chunk = ChunkPos.asLong(snapshot.x >> 4, snapshot.z >> 4);
         var bucket = this.chunks.get(chunk);
         if (bucket == null) {
@@ -234,7 +237,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
 
     //The caller removes it from its chunk
     private void forget(Snapshot snapshot) {
-        snapshot.mesh.free();
+        this.batch.remove(snapshot.mesh);
         this.snapshots.remove(snapshot.key);
         this.snapshotsRemoved = true;
     }
@@ -292,16 +295,17 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
                 continue;//Still counts as present below
             }
             captured = true;
-            DistantMesh.Built built = capture(kinetic, light);
-            if (built.mesh() == null) {
+            byte[] bytes = capture(kinetic, light);
+            var mesh = this.batch.add(bytes);
+            if (mesh == null) {
                 if (old == null) this.withoutMesh.put(key, stateId);
                 else old.stateId = stateId;//Keeps the last mesh that worked
                 continue;
             }
             var pos = kinetic.getBlockPos();
-            this.put(new Snapshot(key, pos.getX(), pos.getY(), pos.getZ(), storedHash, stateId, built.mesh()));
+            this.put(new Snapshot(key, pos.getX(), pos.getY(), pos.getZ(), storedHash, stateId, mesh));
             CreateSnapshotStore.saveKinetic(level, new CreateSnapshotStore.Kinetic(
-                    key, pos.getX(), pos.getY(), pos.getZ(), storedHash, built.bytes()));
+                    key, pos.getX(), pos.getY(), pos.getZ(), storedHash, bytes));
         }
         long chunkKey = chunk.getPos().toLong();
         var known = this.chunks.get(chunkKey);
@@ -325,10 +329,10 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     }
 
     @SuppressWarnings("unchecked")
-    private static DistantMesh.Built capture(KineticBlockEntity kinetic, int light) {
+    private static byte[] capture(KineticBlockEntity kinetic, int light) {
         var dispatcher = Minecraft.getInstance().getBlockEntityRenderDispatcher();
         var renderer = dispatcher.getRenderer(kinetic);
-        if (renderer == null) return new DistantMesh.Built(null, null);
+        if (renderer == null) return null;
         var builder = new DistantMesh.Builder();
         CAPTURING.set(true);
         try {
@@ -340,7 +344,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         } finally {
             CAPTURING.set(false);
         }
-        return builder.buildPersistent();
+        return builder.buildBytes();
     }
 
     /** Uploads what was read from disk until the deadline; true when there is nothing left. */
@@ -351,7 +355,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
             var kinetic = stored.get(this.restoreCursor++);
             //Captured in the meantime, when its chunk unloaded
             if (!this.snapshots.containsKey(kinetic.key())) {
-                DistantMesh mesh = DistantMesh.fromBytes(kinetic.mesh());
+                var mesh = this.batch.add(kinetic.mesh());
                 if (mesh != null) {
                     this.put(new Snapshot(kinetic.key(), kinetic.x(), kinetic.y(), kinetic.z(), kinetic.stateHash(), -1, mesh));
                     this.restored++;
@@ -393,7 +397,8 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
                 double dz = snapshot.z - cameraZ;
                 double distanceSq = dx * dx + dy * dy + dz * dz;
                 if (distanceSq < minSq || distanceSq > maxSq
-                        || DistantCulling.meshOutside(viewport, snapshot.mesh, dx, dy, dz)) continue;
+                        || DistantCulling.boxOutside(viewport, dx + snapshot.mesh.minX, dy + snapshot.mesh.minY, dz + snapshot.mesh.minZ,
+                        dx + snapshot.mesh.maxX, dy + snapshot.mesh.maxY, dz + snapshot.mesh.maxZ)) continue;
                 this.visible.add(snapshot);
             }
         }
@@ -403,7 +408,6 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
     @Override
     public void render(AbstractRenderPipeline pipeline, Viewport<?> viewport, int depthFunc) {
         if (this.visible.isEmpty()) return;
-        Matrix4f transform = this.transform;
         pipeline.setupAndBindOpaque(viewport);
         DistantBlockShader.get(pipeline).bind();
         DistantBlockShader.bindTextures();
@@ -416,11 +420,11 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         glStencilFunc(GL_ALWAYS, 3, 0xFF);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         for (Snapshot snapshot : this.visible) {
-            transform.set(viewport.MVP).translate((float) (snapshot.x - viewport.cameraX),
+            this.batch.queue(snapshot.mesh, (float) (snapshot.x - viewport.cameraX),
                     (float) (snapshot.y - viewport.cameraY), (float) (snapshot.z - viewport.cameraZ));
-            DistantBlockShader.uploadTransform(transform);
-            snapshot.mesh.draw();
         }
+        DistantBlockShader.uploadTransform(this.transform.set(viewport.MVP));
+        this.batch.draw();
         this.visible.clear();
         glBindVertexArray(0);
         glUseProgram(0);
@@ -432,7 +436,7 @@ public final class DistantKineticRenderer implements LodPipelineHooks.Renderer {
         this.dimension = null;//Whatever comes next is read from disk again, also after the option was off for a while
         this.stopRestoring();
         this.restoreFlywheelVisibility();
-        for (Snapshot snapshot : this.snapshots.values()) snapshot.mesh.free();
+        this.batch.clear();
         this.snapshots.clear();
         this.chunks.clear();
         this.visible.clear();

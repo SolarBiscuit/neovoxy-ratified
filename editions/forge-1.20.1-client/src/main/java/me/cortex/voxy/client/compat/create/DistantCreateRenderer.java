@@ -53,6 +53,8 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
 
     private static final class Snapshot {
         DistantMesh mesh;
+        //1.50.0 (M25): only while there is no mesh (stored or out of range), and between a bake and its save. Every
+        // contraption that was drawn kept a copy on the heap for the whole session
         byte[] meshBytes;
         //Of the blocks as last hashed, and when; signature is what the mesh was baked from
         long blockSignature;
@@ -160,7 +162,10 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             } finally {
                 POSE.popPose();
             }
-            if (meshChanged) this.saveIfChanged(mc.level, id, snapshot);
+            if (meshChanged) {
+                this.saveIfChanged(mc.level, id, snapshot);
+                snapshot.meshBytes = null;
+            }
         }
 
         var camera = mc.gameRenderer.getMainCamera().getPosition();
@@ -193,12 +198,11 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             double drawMax = distanceFor(snapshot.train);
             double max = drawMax + 32.0;
             if (distanceSq > max * max) {
-                if (snapshot.meshBytes == null) {
-                    if (snapshot.mesh != null) snapshot.mesh.free();
-                    return true;
-                }
                 // Out of range: keep only the bytes; the mesh is uploaded again when it comes back in range
-                if (snapshot.mesh != null) {
+                if (snapshot.mesh == null) {
+                    if (snapshot.meshBytes == null) return true;
+                } else {
+                    snapshot.meshBytes = snapshot.mesh.toBytes();
                     snapshot.mesh.free();
                     snapshot.mesh = null;
                 }
@@ -224,11 +228,11 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
         return sum * 31 + atlasLayout;
     }
 
-    /** Uploads a mesh kept only as bytes (restored or moved out of range); drops bytes that fail to decode. */
+    /** Uploads a mesh kept only as bytes (restored or moved out of range); the bytes are not needed after. */
     private static void uploadLazy(Snapshot snapshot) {
         if (snapshot.mesh != null || snapshot.meshBytes == null) return;
         snapshot.mesh = DistantMesh.fromBytes(snapshot.meshBytes);
-        if (snapshot.mesh == null) snapshot.meshBytes = null;
+        snapshot.meshBytes = null;
     }
 
     @SubscribeEvent
@@ -441,9 +445,10 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
     }
 
     private void save(net.minecraft.client.multiplayer.ClientLevel level, UUID id, Snapshot snapshot) {
-        if (snapshot.meshBytes == null || snapshot.mesh == null) return;
+        if (snapshot.mesh == null) return;
+        byte[] bytes = snapshot.meshBytes != null ? snapshot.meshBytes : snapshot.mesh.toBytes();
         CreateSnapshotStore.saveContraption(level, id, snapshot.x, snapshot.y, snapshot.z,
-                snapshot.signature, snapshot.train, snapshot.local, snapshot.light, snapshot.meshBytes);
+                snapshot.signature, snapshot.train, snapshot.local, snapshot.light, bytes);
         this.savedSignatures.put(id, snapshot.signature);
     }
 
@@ -472,7 +477,7 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
             }
             var snapshot = new Snapshot();
             snapshot.mesh = mesh;
-            snapshot.meshBytes = stored.mesh();
+            snapshot.meshBytes = mesh == null ? stored.mesh() : null;
             snapshot.x = stored.x();
             snapshot.y = stored.y();
             snapshot.z = stored.z();
@@ -691,7 +696,10 @@ public final class DistantCreateRenderer implements LodPipelineHooks.Renderer {
                 snapshot.train = current.train();
                 snapshot.light = current.light();
                 snapshot.lastSeen = nowMs;
-                if (meshChanged) INSTANCE.saveIfChanged(mc.level, entry.getKey(), snapshot);
+                if (meshChanged) {
+                    INSTANCE.saveIfChanged(mc.level, entry.getKey(), snapshot);
+                    snapshot.meshBytes = null;
+                }
                 return false;
             });
         }

@@ -32,35 +32,59 @@ public final class DistantMesh {
 
     public DistantMesh(ByteBuffer data, int quads) {
         this.quads = quads;
+        float[] bounds = bounds(data, quads);
+        this.minX = bounds[0]; this.minY = bounds[1]; this.minZ = bounds[2];
+        this.maxX = bounds[3]; this.maxY = bounds[4]; this.maxZ = bounds[5];
+        ensureIndices(quads);
+        this.vbo = glCreateBuffers();
+        glNamedBufferData(this.vbo, data, GL_STATIC_DRAW);
+        this.vao = glCreateVertexArrays();
+        glVertexArrayVertexBuffer(this.vao, 0, this.vbo, 0, STRIDE);
+        vertexFormat(this.vao);
+    }
+
+    /** Lowest x, y and z of the vertices, then the highest. */
+    static float[] bounds(ByteBuffer data, int quads) {
         float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0, x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
         for (int vertex = 0, at = data.position(); vertex < quads * 4; vertex++, at += STRIDE) {
             float x = data.getFloat(at), y = data.getFloat(at + 4), z = data.getFloat(at + 8);
             x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z);
             x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
         }
-        this.minX = x0; this.minY = y0; this.minZ = z0;
-        this.maxX = x1; this.maxY = y1; this.maxZ = z1;
-        ensureIndices(quads);
-        this.vbo = glCreateBuffers();
-        glNamedBufferData(this.vbo, data, GL_STATIC_DRAW);
-        this.vao = glCreateVertexArrays();
-        glVertexArrayVertexBuffer(this.vao, 0, this.vbo, 0, STRIDE);
-        glVertexArrayElementBuffer(this.vao, indexBuffer);
-        glEnableVertexArrayAttrib(this.vao, 0);
-        glVertexArrayAttribFormat(this.vao, 0, 3, GL_FLOAT, false, 0);
-        glVertexArrayAttribBinding(this.vao, 0, 0);
-        glEnableVertexArrayAttrib(this.vao, 1);
-        glVertexArrayAttribFormat(this.vao, 1, 2, GL_FLOAT, false, 12);
-        glVertexArrayAttribBinding(this.vao, 1, 0);
-        glEnableVertexArrayAttrib(this.vao, 2);
-        glVertexArrayAttribFormat(this.vao, 2, 2, GL_UNSIGNED_BYTE, true, 20);
-        glVertexArrayAttribBinding(this.vao, 2, 0);
-        glEnableVertexArrayAttrib(this.vao, 3);
-        glVertexArrayAttribFormat(this.vao, 3, 4, GL_UNSIGNED_BYTE, true, 22);
-        glVertexArrayAttribBinding(this.vao, 3, 0);
-        glEnableVertexArrayAttrib(this.vao, 4);
-        glVertexArrayAttribIFormat(this.vao, 4, 1, GL_UNSIGNED_BYTE, 26);
-        glVertexArrayAttribBinding(this.vao, 4, 0);
+        return new float[] {x0, y0, z0, x1, y1, z1};
+    }
+
+    /** The quad indices (after {@link #ensureIndices}) and the attributes of a vertex, read from binding 0. */
+    static void vertexFormat(int vao) {
+        glVertexArrayElementBuffer(vao, indexBuffer);
+        glEnableVertexArrayAttrib(vao, 0);
+        glVertexArrayAttribFormat(vao, 0, 3, GL_FLOAT, false, 0);
+        glVertexArrayAttribBinding(vao, 0, 0);
+        glEnableVertexArrayAttrib(vao, 1);
+        glVertexArrayAttribFormat(vao, 1, 2, GL_FLOAT, false, 12);
+        glVertexArrayAttribBinding(vao, 1, 0);
+        glEnableVertexArrayAttrib(vao, 2);
+        glVertexArrayAttribFormat(vao, 2, 2, GL_UNSIGNED_BYTE, true, 20);
+        glVertexArrayAttribBinding(vao, 2, 0);
+        glEnableVertexArrayAttrib(vao, 3);
+        glVertexArrayAttribFormat(vao, 3, 4, GL_UNSIGNED_BYTE, true, 22);
+        glVertexArrayAttribBinding(vao, 3, 0);
+        glEnableVertexArrayAttrib(vao, 4);
+        glVertexArrayAttribIFormat(vao, 4, 1, GL_UNSIGNED_BYTE, 26);
+        glVertexArrayAttribBinding(vao, 4, 0);
+    }
+
+    /** The vertices, read back from the GPU: waits for it, so not for every frame. */
+    public byte[] toBytes() {
+        ByteBuffer data = MemoryUtil.memAlloc(this.quads * 4 * STRIDE);
+        try {
+            glGetNamedBufferSubData(this.vbo, 0, data);
+            byte[] bytes = new byte[data.remaining()];
+            data.get(bytes);
+            return bytes;
+        } finally {
+            MemoryUtil.memFree(data);
+        }
     }
 
     public static DistantMesh fromBytes(byte[] bytes) {
@@ -74,7 +98,7 @@ public final class DistantMesh {
         }
     }
 
-    private static void ensureIndices(int quads) {
+    static void ensureIndices(int quads) {
         if (quads <= indexCapacity) return;
         int capacity = Math.max(quads, Math.max(indexCapacity * 2, 1024));
         int[] indices = new int[capacity * 6];
@@ -232,6 +256,19 @@ public final class DistantMesh {
                         Float.intBitsToFloat(vertices[base + 2]) + oz,
                         Float.intBitsToFloat(vertices[base + 4]),
                         Float.intBitsToFloat(vertices[base + 5]), color, quad.getDirection().ordinal());
+            }
+        }
+
+        /** Only the vertices, for a {@link DistantMeshBatch}; null when nothing was drawn. */
+        public byte[] buildBytes() {
+            try {
+                int size = this.vertices / 4 * 4 * STRIDE;
+                if (size == 0) return null;
+                byte[] bytes = new byte[size];
+                this.data.flip().get(bytes);
+                return bytes;
+            } finally {
+                this.discard();
             }
         }
 

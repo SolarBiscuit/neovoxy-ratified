@@ -4,6 +4,8 @@ layout(location = 1) in vec2 aUv;
 layout(location = 2) in vec2 aLightUv;
 layout(location = 3) in vec4 aColor;
 layout(location = 4) in uint aFace;
+//Where a batched mesh is, from the camera (DistantMeshBatch); zero for the others, whose transform has it
+layout(location = 5) in vec3 aOffset;
 layout(location = 0) uniform mat4 uTransform;
 #ifdef UNIFORM_LIGHT
 layout(location = 4) uniform vec2 uLightOverride;
@@ -16,7 +18,7 @@ layout(location = 3) flat out uint fFace;
 vec2 distantTaaShift();
 #endif
 void main() {
-    gl_Position = uTransform * vec4(aPos, 1.0);
+    gl_Position = uTransform * vec4(aPos + aOffset, 1.0);
 #ifdef PATCHED_SHADER
     gl_Position.xy += distantTaaShift() * gl_Position.w;
     fFace = aFace;
