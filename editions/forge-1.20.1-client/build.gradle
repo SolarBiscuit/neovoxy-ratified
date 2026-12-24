@@ -184,6 +184,10 @@ tasks.register('verifyCulling', JavaExec) {
     verifySectionCacheSize: ['me.cortex.voxy.common.world.SectionCacheSizeVerification', 'Verifies the idle section cache sizes from the heap and section_cache_mb'],
     verifyBitSetAndArena  : ['me.cortex.voxy.common.util.BitSetAndArenaVerification', 'Verifies the node id bit set and arena bounds'],
     verifyExtGlsl         : ['me.cortex.voxy.client.api.ext.ExtGlslVerification', 'Verifies uniform blocks in comments are not kept alive'],
+    // 1.49.0
+    verifyExtFog          : ['me.cortex.voxy.client.api.ext.ExtFogVerification', 'Verifies the extension fog code and that both forms give the same colour'],
+    verifyVisusVersion    : ['me.cortex.voxy.client.mixin.VisusVersionVerification', 'Verifies which Visus version strings have the API'],
+    verifySectionReport   : ['me.cortex.voxy.client.core.rendering.building.SectionReportVerification', 'Verifies the section report queue'],
     verifyStd140Layout    : ['me.cortex.voxy.client.iris.Std140LayoutVerification', 'Verifies pack uniform block offsets against std140'],
     verifyServerFolderName: ['me.cortex.voxy.client.ServerFolderNameVerification', 'Verifies server LOD folder names are unchanged or sanitised'],
     // 1.47.8
@@ -224,7 +228,8 @@ tasks.named('check') {
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),
-            tasks.named('verifyImporterFuzz'), tasks.named('verifyWeakMap'), tasks.named('verifyBiomeBlend')
+            tasks.named('verifyImporterFuzz'), tasks.named('verifyWeakMap'), tasks.named('verifyBiomeBlend'),
+            tasks.named('verifyExtFog'), tasks.named('verifyVisusVersion'), tasks.named('verifySectionReport')
 }
 
 tasks.withType(JavaCompile).configureEach {

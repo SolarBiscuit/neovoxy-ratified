@@ -573,7 +573,7 @@ public final class LodShaderExtensions {
             }
             try {
                 int targetApi = extension.targetApi();
-                String split = targetApi >= 7 ? nonNull(extension.glslFogSplit()) : "";
+                String split = splitFog(extension, targetApi);
                 boolean useSplit = !split.isBlank();
                 String[] t = {nonNull(extension.glslCommon()), nonNull(extension.glslVertex()),
                         nonNull(extension.glslFragment()), useSplit ? split : nonNull(extension.glslFog())};
@@ -605,6 +605,11 @@ public final class LodShaderExtensions {
             fogSplit[i] = ints.get(i)[2] != 0;
         }
         return new Snapshot(entries.toArray(new Entry[0]), common, vertex, fragment, fog, fogSplit, requires, targetApi);
+    }
+
+    /** API 7: the extension's glslFogSplit, or "" when its glslFog is to be used. */
+    static String splitFog(LodShaderExtension extension, int targetApi) {
+        return targetApi >= 7 ? nonNull(extension.glslFogSplit()) : "";
     }
 
     private static String nonNull(String s) {
