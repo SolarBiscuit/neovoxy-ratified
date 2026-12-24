@@ -2,6 +2,19 @@
 
 One commit message per built version, newest first, ready to paste. Nothing here is committed automatically.
 
+## 2026-12-24
+
+```
+1.49.0-alpha: version and changelog
+```
+
+- `adc5209a` 1.49.0-alpha: tests for the extension fog, section reports and Visus versions
+- `93caf0f8` 1.49.0-alpha: Visus path fixes (M20)
+- `af871971` 1.49.0-alpha: api.glsl names the extension API the code has (L2)
+- `a270efa0` 1.49.0-alpha: extension fog as transmittance and scattered light
+- `d83f8e4f` 1.49.0-alpha: extensions learn that a world was closed
+- `90cc0ac5` 1.49.0-alpha: sections report to extensions again without a remesh (NV-5)
+
 ## 2026-12-23
 
 ```

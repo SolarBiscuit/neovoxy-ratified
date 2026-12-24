@@ -2,6 +2,17 @@
 
 Bump `mod_version` before each jar rebuild: +0.0.1 per change, +0.1.0 for 500+ changed lines.
 
+## 1.49.0-alpha (Forge 1.20.1 edition, 2026-12-24)
+LOD shader extension API 7, for AtmospheraLib 0.20.0 and later. Extensions written for API 1 to 6 work unchanged.
+- New: an extension can ask for section reports again without remeshing (`requestSectionReport`, NV-5). After a join this
+  replaces rebuilding the mesh of every loaded LOD section.
+- New: extensions are told when a world is closed (`onWorldClosed`).
+- New: extension fog as transmittance and scattered light (`glslFogSplit`): exact on translucent LODs, and evaluated once
+  per pixel instead of twice.
+- Fixed: `api.glsl` said API 5; the build now checks it against the code (L2).
+- Fixed: Visus versions with a Minecraft prefix (`1.20.1-0.4.0`) were read as Visus 1.20; a pack's LOD patch could outlive
+  the pack; a failed Visus pipeline without a running renderer could throw (M20). Visus 0.5 and later stay supported.
+
 ## 1.48.0-alpha (Forge 1.20.1 edition, 2026-12-23)
 25 to 40 % fewer LOD sections are drawn, 5 to 10 driver queries a frame instead of about 85, and about 60 % less garbage.
 The frame rate on the test PC (RTX 2080 Ti, small views) did not change measurably.
