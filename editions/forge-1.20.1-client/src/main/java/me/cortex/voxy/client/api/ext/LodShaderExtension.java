@@ -176,6 +176,24 @@ public interface LodShaderExtension {
     // ---- API 7 --------------------------------------------------------------------------------------------------
 
     /**
+     * API 7 ({@link LodShaderExtensions#CAP_FOG_SPLIT}): {@link #glslFog} written as its two parts, for fog that is a
+     * share of the colour plus light of its own. Statements run inside
+     * {@code void voxyExt_fogSplit(vec3 position, float dist, inout vec3 transmittance, inout vec3 scattered, inout float builtIn)}
+     * with {@code transmittance} 1 and {@code scattered} 0 on entry: set the share of the LOD colour that comes through and
+     * the light the fog adds in front of an opaque pixel (a {@code mix(colour, fog, a)} is {@code transmittance = vec3(1.0 - a);
+     * scattered = fog * a;}). NeoVoxy scales the scattered light by the pixel's coverage, so light without coverage (a
+     * reflection on water over nothing) is dimmed and nothing is added behind it. {@link #glslFog} cannot say which part
+     * is which, so NeoVoxy runs it twice on see-through pixels, which is exact only for fog that is linear in the colour.
+     * <p>
+     * Used instead of {@link #glslFog} when this is not blank and {@link #targetApi} is 7 or more. Return the same fog
+     * from {@link #glslFog} for older NeoVoxy. {@code position}, {@code dist}, {@code builtIn}, {@link #fogData} and the
+     * limits on common code are the same.
+     */
+    default String glslFogSplit() {
+        return "";
+    }
+
+    /**
      * API 7 ({@link LodShaderExtensions#CAP_WORLD_CLOSED}): render thread, once each time the client leaves a world or
      * server (not on a dimension change), after NeoVoxy stopped its LOD renderer. No {@link #sectionEmitters} or
      * {@link #sectionColumns} call for that world is running or follows, so this is the place to drop what they gave. The

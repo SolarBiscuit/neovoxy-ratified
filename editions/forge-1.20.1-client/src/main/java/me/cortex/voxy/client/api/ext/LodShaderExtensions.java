@@ -47,7 +47,7 @@ import java.util.regex.Pattern;
  * disabled alone; the others keep running. {@code /voxy debug ext} lists disabled extensions with the reason.
  * <p>
  * Build-time answers ({@link LodShaderExtension#glslCommon}, {@code glslVertex}, {@code glslFragment},
- * {@code glslFog}, {@link LodShaderExtension#requires} and {@link LodShaderExtension#targetApi}) are read once per
+ * {@code glslFog}, {@code glslFogSplit}, {@link LodShaderExtension#requires} and {@link LodShaderExtension#targetApi}) are read once per
  * renderer or shader build (and after {@link #requestShaderRebuild} / {@link #requestRendererRebuild}), not per frame.
  * {@link LodShaderExtension#animating} and {@link LodShaderExtension#animationRefreshHz} stay live.
  * <p>
@@ -147,20 +147,24 @@ public final class LodShaderExtensions {
     /** The build-time answers of the enabled extensions, read once per build. Immutable. */
     private static final class Snapshot {
         static final Snapshot EMPTY = new Snapshot(new Entry[0], new String[0], new String[0], new String[0],
-                new String[0], new int[0], new int[0]);
+                new String[0], new boolean[0], new int[0], new int[0]);
 
         final Entry[] entries;
         final String[] common, vertex, fragment, fog;
+        /** Per extension: {@link #fog} is its glslFogSplit (API 7), not its glslFog. */
+        final boolean[] fogSplit;
         final int[] requires, targetApi;
         final int requiresAny;
         final boolean anyStatements, anyFragment, anyFog, anyShadesWater;
 
-        Snapshot(Entry[] entries, String[] common, String[] vertex, String[] fragment, String[] fog, int[] requires, int[] targetApi) {
+        Snapshot(Entry[] entries, String[] common, String[] vertex, String[] fragment, String[] fog, boolean[] fogSplit,
+                 int[] requires, int[] targetApi) {
             this.entries = entries;
             this.common = common;
             this.vertex = vertex;
             this.fragment = fragment;
             this.fog = fog;
+            this.fogSplit = fogSplit;
             this.requires = requires;
             this.targetApi = targetApi;
             int any = 0;
@@ -211,13 +215,15 @@ public final class LodShaderExtensions {
     public static final int CAP_SECTION_REPORT = 32768;
     /** API 7: {@link LodShaderExtension#onWorldClosed}. */
     public static final int CAP_WORLD_CLOSED = 65536;
+    /** API 7: {@link LodShaderExtension#glslFogSplit}. */
+    public static final int CAP_FOG_SPLIT = 131072;
 
     /** Everything this NeoVoxy build supports ({@code CAP_*}). */
     public static int capabilities() {
         return CAP_VERTEX | CAP_FRAGMENT | CAP_MATERIAL | CAP_ANCHOR | CAP_OPAQUE_DEPTH | CAP_DUAL_SOURCE | CAP_UNMERGED_FOLIAGE
                 | CAP_LIGHTMAP | CAP_SECTION_EMITTERS | CAP_FOG | CAP_SECTION_COLUMNS
                 | CAP_ANIMATION_RATE | CAP_PASS_CALLBACKS | CAP_SHADES_WATER | CAP_FAR_DISTANCE
-                | CAP_SECTION_REPORT | CAP_WORLD_CLOSED;
+                | CAP_SECTION_REPORT | CAP_WORLD_CLOSED | CAP_FOG_SPLIT;
     }
 
     /**
@@ -257,11 +263,15 @@ public final class LodShaderExtensions {
     }
 
     /**
-     * API 5 answers given by an extension that does not declare {@code targetApi() >= 5} are ignored: say so once.
+     * API 5 and 7 answers given by an extension that does not declare that {@code targetApi()} are ignored: say so once.
      * Render thread (from the snapshot build), since it reads build-time answers.
      */
     private static void warnApiMismatch(LodShaderExtension extension, String id) {
         try {
+            if (extension.targetApi() < 7 && !nonNull(extension.glslFogSplit()).isBlank()) {
+                Logger.warn("LOD shader extension " + id + " has glslFogSplit code but targetApi() is "
+                        + extension.targetApi() + "; NeoVoxy uses its glslFog until targetApi() returns 7");
+            }
             if (extension.targetApi() >= 5) {
                 return;
             }
@@ -558,9 +568,12 @@ public final class LodShaderExtensions {
                 warnApiMismatch(extension, entry.id);
             }
             try {
+                int targetApi = extension.targetApi();
+                String split = targetApi >= 7 ? nonNull(extension.glslFogSplit()) : "";
+                boolean useSplit = !split.isBlank();
                 String[] t = {nonNull(extension.glslCommon()), nonNull(extension.glslVertex()),
-                        nonNull(extension.glslFragment()), nonNull(extension.glslFog())};
-                int[] n = {extension.requires(), extension.targetApi()};
+                        nonNull(extension.glslFragment()), useSplit ? split : nonNull(extension.glslFog())};
+                int[] n = {extension.requires(), targetApi, useSplit ? 1 : 0};
                 entries.add(entry);
                 texts.add(t);
                 ints.add(n);
@@ -575,6 +588,7 @@ public final class LodShaderExtensions {
         }
         int n = entries.size();
         String[] common = new String[n], vertex = new String[n], fragment = new String[n], fog = new String[n];
+        boolean[] fogSplit = new boolean[n];
         int[] requires = new int[n], targetApi = new int[n];
         for (int i = 0; i < n; i++) {
             String[] t = texts.get(i);
@@ -584,8 +598,9 @@ public final class LodShaderExtensions {
             fog[i] = t[3];
             requires[i] = ints.get(i)[0];
             targetApi[i] = ints.get(i)[1];
+            fogSplit[i] = ints.get(i)[2] != 0;
         }
-        return new Snapshot(entries.toArray(new Entry[0]), common, vertex, fragment, fog, requires, targetApi);
+        return new Snapshot(entries.toArray(new Entry[0]), common, vertex, fragment, fog, fogSplit, requires, targetApi);
     }
 
     private static String nonNull(String s) {
@@ -846,19 +861,47 @@ public final class LodShaderExtensions {
         return available() && fogCompileFailure == null && snapshot().anyFog;
     }
 
-    /** {@code void voxyExt_fog(...)} for the LOD composite shaders (replaces {@code //@VOXY_EXT_FOG}), or "". */
+    /** The extensions' fog for the LOD composite shaders (replaces {@code //@VOXY_EXT_FOG}), or "". */
     public static String fogGlsl() {
         if (!hasFog()) {
             return "";
         }
         Snapshot s = snapshot();
+        String[] ids = new String[s.entries.length];
+        for (int i = 0; i < ids.length; i++) ids[i] = s.entries[i].id;
+        return fogCode(ids, s.fog, s.fogSplit);
+    }
+
+    /**
+     * 1.49.0: one function per extension with fog ({@code voxyExt_fog<i>}), then {@code voxyExt_fogAll}, which runs them in
+     * registration order on NeoVoxy's premultiplied colour. API 7 parts are applied as they are. {@code glslFog} works on
+     * a plain colour, so on a see-through pixel it also runs on black, which gives its scattered light alone (1.48.0, H4).
+     */
+    static String fogCode(String[] ids, String[] fog, boolean[] split) {
         StringBuilder out = new StringBuilder("// ---- LOD shader extension fog ----\n")
-                .append("layout(location = 40) uniform vec4 voxyExt_fogData[8];\n")
-                .append("void voxyExt_fog(inout vec3 colour, vec3 position, float dist, inout float builtIn) {\n");
-        for (int i = 0; i < s.entries.length; i++) {
-            appendBody(out, s.entries[i].id, s.fog[i]);
+                .append("layout(location = 40) uniform vec4 voxyExt_fogData[8];\n");
+        StringBuilder all = new StringBuilder(
+                "vec3 voxyExt_fogAll(vec3 rgb, float alpha, vec3 position, float dist, inout float builtIn) {\n");
+        for (int i = 0; i < ids.length; i++) {
+            if (fog[i].isBlank()) continue;
+            String name = "voxyExt_fog" + i;
+            if (split[i]) {
+                out.append("void ").append(name).append("(vec3 position, float dist, inout vec3 transmittance, inout vec3 scattered, inout float builtIn) {\n");
+                all.append("    {\n        vec3 transmittance = vec3(1.0);\n        vec3 scattered = vec3(0.0);\n        ")
+                        .append(name).append("(position, dist, transmittance, scattered, builtIn);\n")
+                        .append("        rgb = max(rgb * transmittance + scattered * alpha, vec3(0.0));\n    }\n");
+            } else {
+                out.append("void ").append(name).append("(inout vec3 colour, vec3 position, float dist, inout float builtIn) {\n");
+                all.append("    {\n        float before = builtIn;\n        ")
+                        .append(name).append("(rgb, position, dist, builtIn);\n")
+                        .append("        if (alpha < 0.999) {\n            vec3 scattered = vec3(0.0);\n            ")
+                        .append(name).append("(scattered, position, dist, before);\n")
+                        .append("            rgb = max(rgb - scattered * (1.0 - alpha), vec3(0.0));\n        }\n    }\n");
+            }
+            appendBody(out, ids[i], fog[i]);
+            out.append("}\n");
         }
-        return out.append("}\n// ---- /LOD shader extension fog ----\n").toString();
+        return out.append(all).append("    return rgb;\n}\n// ---- /LOD shader extension fog ----\n").toString();
     }
 
     /**
@@ -1211,7 +1254,7 @@ public final class LodShaderExtensions {
                     .append((requires & REQUIRE_UNMERGED_FOLIAGE) != 0 ? " unmerged-foliage" : "")
                     .append((requires & REQUIRE_SECTION_EMITTERS) != 0 ? " section-emitters" : "")
                     .append((requires & REQUIRE_SECTION_COLUMNS) != 0 ? " section-columns" : "")
-                    .append(s.fog[i].isBlank() ? "" : " fog")
+                    .append(s.fog[i].isBlank() ? "" : s.fogSplit[i] ? " fog-split" : " fog")
                     .append(" api ").append(s.targetApi[i])
                     .append(s.targetApi[i] >= 5 && (requires & REQUIRE_SHADES_WATER) != 0 ? " shades-water" : "");
             try {
