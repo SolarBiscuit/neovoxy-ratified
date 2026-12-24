@@ -275,8 +275,40 @@ tasks.register('checkMixinConfigs') {
     }
 }
 
+// 1.50.0: the check of the 1.21.1 root build, for this edition
+tasks.register('checkLangKeys') {
+    group = 'verification'
+    description = 'Checks that the language files have the same keys and every key the code asks for'
+    def langDir = file('src/main/resources/assets/voxy/lang')
+    def javaDir = file('src/main/java')
+    inputs.dir langDir
+    inputs.dir javaDir
+    doLast {
+        def keysByFile = [:]
+        langDir.listFiles().findAll { it.name.endsWith('.json') }.each { f ->
+            keysByFile[f.name] = new groovy.json.JsonSlurper().parse(f, 'UTF-8').keySet() as Set
+        }
+        def requested = [] as Set
+        javaDir.eachFileRecurse { f ->
+            if (!f.name.endsWith('.java')) return
+            f.getText('UTF-8').findAll(/translatable\(\s*"(voxy\.[^"]+)"/) { all, key ->
+                if (!key.endsWith('.')) requested << key
+            }
+        }
+        def union = keysByFile.values().flatten() as Set
+        def problems = []
+        keysByFile.each { name, keys ->
+            def missing = ((requested + union) - keys).sort()
+            if (missing) problems << "${name} lacks ${missing.size()} key(s): ${missing.take(10).join(', ')}"
+        }
+        if (keysByFile.isEmpty()) problems << "no language files under ${langDir}"
+        if (problems) throw new GradleException("Translation key check failed:\n  " + problems.join("\n  "))
+        logger.lifecycle("OK: ${keysByFile.size()} language files with the same ${union.size()} keys, ${requested.size()} asked for by name")
+    }
+}
+
 tasks.named('check') {
-    dependsOn tasks.named('checkApiDocVersion'), tasks.named('checkMixinConfigs')
+    dependsOn tasks.named('checkApiDocVersion'), tasks.named('checkMixinConfigs'), tasks.named('checkLangKeys')
     dependsOn tasks.named('verifyLightDecode'), tasks.named('verifyMeshing'), tasks.named('verifyCulling'),
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),
