@@ -34,12 +34,13 @@ public abstract class MixinClientLevel {
     @Inject(method = "setBlocksDirty", at = @At("TAIL"))
     private void voxy$injectIngestOnStateChange(BlockPos pos, BlockState old, BlockState updated, CallbackInfo cir) {
         if (old == updated) return;
+        if (VoxyCommon.getInstance()==null) return;
+        if (!VoxyConfig.CONFIG.ingestEnabled) return;//Only ingest if setting enabled
+        ClientSectionReingest.markEdited((ClientLevel)(Object)this, SectionPos.asLong(pos));
 
         //TODO: is this _really_ needed, we should have enough processing power to not need todo it if its only a
         // block removal
         if (!updated.isAir()) return;
-        if (VoxyCommon.getInstance()==null) return;
-        if (!VoxyConfig.CONFIG.ingestEnabled) return;//Only ingest if setting enabled
 
         int x = pos.getX()&15;
         int y = pos.getY()&15;

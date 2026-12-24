@@ -191,6 +191,7 @@ tasks.register('verifyCulling', JavaExec) {
     verifyExtFog          : ['me.cortex.voxy.client.api.ext.ExtFogVerification', 'Verifies the extension fog code and that both forms give the same colour'],
     verifyVisusVersion    : ['me.cortex.voxy.client.mixin.VisusVersionVerification', 'Verifies which Visus version strings have the API'],
     verifySectionReport   : ['me.cortex.voxy.client.core.rendering.building.SectionReportVerification', 'Verifies the section report queue'],
+    verifyEditedSections  : ['me.cortex.voxy.client.EditedSectionsVerification', 'Verifies which edited sections the LODs take out of view'],//1.50.0
     verifyStd140Layout    : ['me.cortex.voxy.client.iris.Std140LayoutVerification', 'Verifies pack uniform block offsets against std140'],
     verifyServerFolderName: ['me.cortex.voxy.client.ServerFolderNameVerification', 'Verifies server LOD folder names are unchanged or sanitised'],
     // 1.47.8
@@ -280,7 +281,8 @@ tasks.named('check') {
             tasks.named('verifySectionCacheSize'), tasks.named('verifyBitSetAndArena'), tasks.named('verifyExtGlsl'),
             tasks.named('verifyStd140Layout'), tasks.named('verifyServerFolderName'),
             tasks.named('verifyImporterFuzz'), tasks.named('verifyWeakMap'), tasks.named('verifyBiomeBlend'),
-            tasks.named('verifyExtFog'), tasks.named('verifyVisusVersion'), tasks.named('verifySectionReport')
+            tasks.named('verifyExtFog'), tasks.named('verifyVisusVersion'), tasks.named('verifySectionReport'),
+            tasks.named('verifyEditedSections')
 }
 
 tasks.withType(JavaCompile).configureEach {

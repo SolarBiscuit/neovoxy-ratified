@@ -9,7 +9,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 /**
  * Ingests a client chunk when it leaves the client chunk cache, so blocks changed while it was loaded reach the LODs.
  * <p>
- * Changes inside a loaded chunk are not ingested live (only removals on section borders are, see MixinClientLevel), so
+ * Changes inside a loaded chunk are not ingested live (but see ClientSectionReingest: removals on borders, and out of view), so
  * the copy taken when the chunk unloads is what the LOD keeps. That copy used to be taken in Sodium's
  * RenderSectionManager.onChunkRemoved, but Sodium (Xenon/Embeddium) queues that event in handleForgetLevelChunk after
  * vanilla's ClientChunkCache.drop has already cleared the chunk's slot, so the lookup found nothing and the chunk was

@@ -45,6 +45,7 @@ public class ClientSessionEvents {
             me.cortex.voxy.client.compat.xaero.XaeroLodMapWriter.INSTANCE.onSessionEnd();
         }
         ChunkLeaveIngest.clear();//1.47.6: it held the last ClientLevel (the whole world) until the next session
+        ClientSectionReingest.clear();
         VoxyCommon.shutdownInstance();
         me.cortex.voxy.client.core.model.bakery.SoftwareModelTextureBakery.releaseAtlasSnapshot();
         me.cortex.voxy.client.core.model.LodTintCache.clear();//1.48.0: its keys are the left world's biomes

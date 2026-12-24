@@ -9,6 +9,7 @@ import me.cortex.voxy.commonImpl.WorldIdentifier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraftforge.common.MinecraftForge;
@@ -24,6 +25,12 @@ import net.minecraftforge.eventbus.api.EventPriority;
 public final class ClientSectionReingest {
     private static final LongOpenHashSet PENDING = new LongOpenHashSet();
     private static ClientLevel pendingLevel;
+
+    //1.50.0 (NVX-020): edits in chunks that stay loaded out of view
+    private static final int EDITED_INTERVAL = 20, EDITED_CHUNKS_PER_PASS = 32;
+    private static final EditedSections EDITED = new EditedSections();
+    private static ClientLevel editedLevel;
+    private static long ticks;
 
     static {
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, TickEvent.ClientTickEvent.class, ClientSectionReingest::onClientTick);
@@ -44,8 +51,62 @@ public final class ClientSectionReingest {
         PENDING.add(sectionPos);
     }
 
+    /** Any block change in a loaded chunk: the chunk is ingested once vanilla does not draw the section (see EditedSections). */
+    public static void markEdited(ClientLevel level, long sectionPos) {
+        var mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) {
+            mc.execute(() -> markEdited(level, sectionPos));
+            return;
+        }
+        if (level != mc.level) return;
+        if (editedLevel != level) {
+            EDITED.clear();
+            editedLevel = level;
+        }
+        EDITED.edited(sectionPos, ticks, outOfView(mc, sectionPos));
+    }
+
+    /** The session ends: holds no level after it. */
+    public static void clear() {
+        PENDING.clear();
+        pendingLevel = null;
+        EDITED.clear();
+        editedLevel = null;
+    }
+
+    private static boolean outOfView(Minecraft mc, long section) {
+        var camera = mc.gameRenderer.getMainCamera().getBlockPosition();
+        return EditedSections.outOfView(section, camera.getX() >> 4, camera.getY() >> 4, camera.getZ() >> 4,
+                mc.options.getEffectiveRenderDistance());
+    }
+
+    private static void ingestEdited() {
+        var mc = Minecraft.getInstance();
+        var level = editedLevel;
+        if (level != mc.level) {
+            EDITED.clear();
+            editedLevel = null;
+            return;
+        }
+        var chunks = level.getChunkSource();
+        var edited = EDITED.take(ticks, EDITED_CHUNKS_PER_PASS,
+                s -> chunks.hasChunk(SectionPos.x(s), SectionPos.z(s)), s -> outOfView(mc, s));
+        if (!VoxyConfig.CONFIG.ingestEnabled) return;
+        for (long pos : edited) {
+            var chunk = chunks.getChunk(ChunkPos.getX(pos), ChunkPos.getZ(pos), ChunkStatus.FULL, false);
+            if (chunk != null) VoxelIngestService.tryAutoIngestChunk(chunk);
+        }
+    }
+
     private static void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
+        if (++ticks % EDITED_INTERVAL == 0 && !EDITED.isEmpty()) {
+            try {
+                ingestEdited();
+            } catch (Exception e) {
+                Logger.error("Failed to ingest edited sections", e);
+            }
+        }
         if (PENDING.isEmpty()) return;
         var level = pendingLevel;
         long[] sections = PENDING.toLongArray();
