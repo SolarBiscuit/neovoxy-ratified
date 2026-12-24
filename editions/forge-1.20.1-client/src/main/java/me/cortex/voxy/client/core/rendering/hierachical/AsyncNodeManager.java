@@ -944,6 +944,11 @@ public class AsyncNodeManager {
         return this.router.remeshAll();
     }
 
+    /** 1.49.0: the sections {@link #remeshAll} would mesh again. */
+    public LongArrayList meshedSections() {
+        return this.router.blockWatchedSections();
+    }
+
     public void addDebug(List<String> debug) {
         debug.add("UC/GC,#N: " + (this.getUsedGeometryCapacity()/(1<<20))+"/"+(this.getGeometryCapacity()/(1<<20)) + "," + (this.geometryData.getSectionCount()));
         //debug.add("GUQ/NRC: " + this.geometryUpdateQueue.size()+"/"+this.removeBatchQueue.size());

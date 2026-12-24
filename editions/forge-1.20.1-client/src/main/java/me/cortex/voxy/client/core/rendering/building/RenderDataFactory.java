@@ -2787,16 +2787,8 @@ public class RenderDataFactory {
         this.sectionY = section.y;
         this.sectionZ = section.z;
         this.sectionLvl = section.lvl;
-        //API 3: light-emitting voxels for extensions that colour distant light (AtmospheraLib / Lumis)
-        if (me.cortex.voxy.client.api.ext.LodShaderExtensions.wantsSectionEmitters()) {
-            me.cortex.voxy.client.api.ext.LodShaderExtensions.reportSectionEmitters(this.world.getMapper(),
-                    section.lvl, section.x, section.y, section.z, section._unsafeGetRawDataArray());
-        }
-        //API 4: column tops for extensions that shade from distant terrain (LOD shadows, water depth)
-        if (me.cortex.voxy.client.api.ext.LodShaderExtensions.wantsSectionColumns()) {
-            me.cortex.voxy.client.api.ext.LodShaderExtensions.reportSectionColumns(this.world.getMapper(),
-                    section.lvl, section.x, section.y, section.z, section._unsafeGetRawDataArray());
-        }
+        //API 3 and 4: light-emitting voxels and column tops for extensions
+        me.cortex.voxy.client.api.ext.LodShaderExtensions.reportSection(this.world.getMapper(), section);
         this.leafAoEnabled = net.minecraft.client.Minecraft.getInstance().options.ambientOcclusion().get();
 
         try {

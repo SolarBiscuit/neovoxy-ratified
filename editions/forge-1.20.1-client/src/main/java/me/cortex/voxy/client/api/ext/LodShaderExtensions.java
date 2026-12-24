@@ -207,11 +207,15 @@ public final class LodShaderExtensions {
         return API_VERSION;
     }
 
+    /** API 7: {@link #requestSectionReport}. */
+    public static final int CAP_SECTION_REPORT = 32768;
+
     /** Everything this NeoVoxy build supports ({@code CAP_*}). */
     public static int capabilities() {
         return CAP_VERTEX | CAP_FRAGMENT | CAP_MATERIAL | CAP_ANCHOR | CAP_OPAQUE_DEPTH | CAP_DUAL_SOURCE | CAP_UNMERGED_FOLIAGE
                 | CAP_LIGHTMAP | CAP_SECTION_EMITTERS | CAP_FOG | CAP_SECTION_COLUMNS
-                | CAP_ANIMATION_RATE | CAP_PASS_CALLBACKS | CAP_SHADES_WATER | CAP_FAR_DISTANCE;
+                | CAP_ANIMATION_RATE | CAP_PASS_CALLBACKS | CAP_SHADES_WATER | CAP_FAR_DISTANCE
+                | CAP_SECTION_REPORT;
     }
 
     /**
@@ -453,6 +457,37 @@ public final class LodShaderExtensions {
     }
 
     /**
+     * API 7 (1.49.0, {@link #CAP_SECTION_REPORT}): every loaded LOD section reports its columns and emitters again
+     * ({@link LodShaderExtension#sectionColumns}, {@link LodShaderExtension#sectionEmitters}) without being meshed. For an
+     * extension that turned on {@link #REQUIRE_SECTION_COLUMNS} or {@link #REQUIRE_SECTION_EMITTERS} after the sections
+     * were built, or whose {@link LodShaderExtension#emitterWordFor} answers changed: the flags and the words are read
+     * again first, as in {@link #requestSectionRemesh}, which does the same but builds every mesh too. Reports come from
+     * the mesh worker threads over the next seconds, a few at a time so that waiting meshes go on; a second request while
+     * one runs adds only the sections already reported. Deferred to the render thread's next task run; does nothing
+     * without a level or a renderer, or when no extension wants reports.
+     */
+    public static void requestSectionReport(String reason) {
+        dirty = true;
+        Minecraft minecraft = Minecraft.getInstance();
+        minecraft.execute(() -> {
+            if (minecraft.level == null || !VoxyConfig.CONFIG.isRenderingEnabled()) {
+                return;
+            }
+            var renderSystem = IGetVoxyRenderSystem.getNullable();
+            if (renderSystem == null) {
+                return;
+            }
+            snapshot();//Publish the new flags before any section is queued
+            if (!wantsSectionColumns() && !wantsSectionEmitters()) {
+                return;
+            }
+            forgetEmitterWords();
+            int count = renderSystem.reportAllSections();
+            Logger.info("Reporting " + count + " LOD sections again: " + reason);
+        });
+    }
+
+    /**
      * Recompiles only the LOD shaders (no model or mesh rebuild), for example after the GLSL an extension returns
      * changed because one of its features was switched on or off. Render thread, deferred to the next task run.
      */
@@ -615,7 +650,7 @@ public final class LodShaderExtensions {
      * word an extension gave before it knew the block (Lumis answers neutral until the render thread has coloured a
      * state) stayed in every later report, and the rebuild that extension asked for to correct it changed nothing.
      * A mesh thread still holding the old table finishes its section with it; that section is queued again by the
-     * remesh or rebuild that called this.
+     * remesh, report or rebuild that called this.
      */
     static void forgetEmitterWords() {
         EMITTER_TABLES.clear();
@@ -629,6 +664,17 @@ public final class LodShaderExtensions {
     public static void onSessionEnd() {
         forgetEmitterWords();
     }
+
+    /** Mesh build and report threads: gives a section to every extension that asked for its emitters or columns. */
+    public static void reportSection(me.cortex.voxy.common.world.other.Mapper mapper, me.cortex.voxy.common.world.WorldSection section) {
+        if (wantsSectionEmitters()) {
+            reportSectionEmitters(mapper, section.lvl, section.x, section.y, section.z, section._unsafeGetRawDataArray());
+        }
+        if (wantsSectionColumns()) {
+            reportSectionColumns(mapper, section.lvl, section.x, section.y, section.z, section._unsafeGetRawDataArray());
+        }
+    }
+
     private static final ThreadLocal<long[]> EMITTER_BUFFER = ThreadLocal.withInitial(() -> new long[MAX_SECTION_EMITTERS]);
 
     /** Some extension wants {@link LodShaderExtension#sectionEmitters} (mesh build threads). */

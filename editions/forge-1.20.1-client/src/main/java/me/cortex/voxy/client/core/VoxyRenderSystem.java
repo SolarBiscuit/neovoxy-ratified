@@ -963,6 +963,13 @@ public class VoxyRenderSystem {
         return this.nodeManager.remeshAll();
     }
 
+    /** 1.49.0: reports every loaded LOD section to the shader extensions again, without meshing it. Returns how many. */
+    public int reportAllSections() {
+        var sections = this.nodeManager.meshedSections();
+        this.renderGen.enqueueReports(sections);
+        return sections.size();
+    }
+
     /** Debug: write the LOD model atlas and the bakery's block-atlas snapshot to PNGs. */
     public String debugDumpModels(java.nio.file.Path dir) throws java.io.IOException {
         return this.modelService.factory.debugDump(dir);

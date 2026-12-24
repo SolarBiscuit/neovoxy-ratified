@@ -158,8 +158,8 @@ public class SectionUpdateRouter implements ISectionWatcher {
         }
     }
 
-    /** Re-requests geometry for every section currently watched for block updates. */
-    public int remeshAll() {
+    /** Every section currently watched for block updates: the ones that have, or wait for, a mesh. */
+    public it.unimi.dsi.fastutil.longs.LongArrayList blockWatchedSections() {
         var positions = new it.unimi.dsi.fastutil.longs.LongArrayList();
         for (int i = 0; i < SLICES; i++) {
             long stamp = this.locks[i].readLock();
@@ -173,6 +173,12 @@ public class SectionUpdateRouter implements ISectionWatcher {
                 this.locks[i].unlockRead(stamp);
             }
         }
+        return positions;
+    }
+
+    /** Re-requests geometry for every section currently watched for block updates. */
+    public int remeshAll() {
+        var positions = this.blockWatchedSections();
         for (int i = 0; i < positions.size(); i++) {
             this.renderMeshGen.accept(positions.getLong(i));
         }

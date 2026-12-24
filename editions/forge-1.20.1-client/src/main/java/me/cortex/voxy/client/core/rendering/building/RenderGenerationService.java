@@ -80,6 +80,14 @@ public class RenderGenerationService {
 
     private final Service service;
 
+    //1.49.0 (extension API 7): sections the shader extensions want reported again, without a mesh
+    private final SectionReportQueue reports = new SectionReportQueue();
+    private final Service reportService;
+    //Permits held at once. A service is picked by weight times its waiting jobs, so thousands of reports offered together
+    // would push the meshes back; each job passes its permit on instead
+    private static final int MAX_REPORT_JOBS = 16;
+    private static final AtomicInteger REPORT_ERROR_LOGS = new AtomicInteger();
+
 
     /*
     public RenderGenerationService(WorldEngine world, ModelBakerySubsystem modelBakery, ServiceManager sm, boolean emitMeshlets) {
@@ -105,6 +113,7 @@ public class RenderGenerationService {
                 this.processJob(factory, seenMissed);
             }, factory::free);
         }, 10, "Section mesh generation service");
+        this.reportService = sm.createServiceNoCleanup(() -> this::processReport, 1, "Section report service");
         modelBakery.factory.setModelReadyListener(this::onModelReady);
     }
 
@@ -158,6 +167,41 @@ public class RenderGenerationService {
         this.mergeNearWater = near;
         //Merged water near the hand-over is only wrong when an extension wants to move it; the reverse just costs quads
         return this.mergeWater;
+    }
+
+    /**
+     * 1.49.0: reports these sections to the shader extensions again ({@link LodShaderExtensions#reportSection}) on the
+     * worker threads. A section already waiting is not queued twice; one being reported right now is reported once more.
+     */
+    public void enqueueReports(it.unimi.dsi.fastutil.longs.LongList positions) {
+        this.reports.addAll(positions);
+        int jobs = Math.min(this.reports.size(), MAX_REPORT_JOBS) - this.reportService.numJobs();
+        for (int i = 0; i < jobs; i++) {
+            if (!this.reportService.execute()) return;//Shutting down: shutdown() drops what is queued
+        }
+    }
+
+    private void processReport() {
+        long pos = this.reports.poll();
+        if (pos == SectionReportQueue.NONE) return;
+        try {
+            WorldSection section = this.acquireSection(pos);
+            if (section != null) {
+                try {
+                    LodShaderExtensions.reportSection(this.world.getMapper(), section);
+                } finally {
+                    section.release();
+                }
+            }
+        } catch (RuntimeException e) {
+            if (REPORT_ERROR_LOGS.getAndIncrement() < 20) {
+                Logger.error("Failed to report section " + WorldEngine.pprintPos(pos) + " to the LOD shader extensions", e);
+            }
+        } finally {
+            if (this.reports.size() != 0 && this.reportService.isLive()) {
+                this.reportService.execute();
+            }
+        }
     }
 
     public void setResultConsumer(Consumer<BuiltSection> consumer) {
@@ -483,6 +527,10 @@ public class RenderGenerationService {
     */
 
     public void shutdown() {
+        //Waits for running reports: no extension is called for this world afterwards (LodShaderExtension.onWorldClosed)
+        this.reports.clear();
+        this.reportService.shutdown();
+
         //Steal and free as much work as possible
         while (this.service.numJobs() != 0) {
             int i = this.service.drain();
